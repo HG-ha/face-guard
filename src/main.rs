@@ -57,6 +57,21 @@ struct Cli {
 
     #[arg(long, global = true, env = "INDEX_HTML", default_value = "./static/index.html")]
     index_html: PathBuf,
+
+    #[arg(long, global = true, env = "IP_ONNX", default_value = "")]
+    ip_onnx: String,
+
+    #[arg(long, global = true, env = "IP_GALLERY_BIN", default_value = "./data/ip_embeddings_fp16.bin")]
+    ip_gallery_bin: PathBuf,
+
+    #[arg(long, global = true, env = "IP_GALLERY_META", default_value = "./data/ip_meta.json")]
+    ip_gallery_meta: PathBuf,
+
+    #[arg(long, global = true, env = "IP_HIT_SIM", default_value_t = 0.89)]
+    ip_hit_sim: f32,
+
+    #[arg(long, global = true, env = "IP_REVIEW_SIM", default_value_t = 0.84)]
+    ip_review_sim: f32,
 }
 
 #[derive(Subcommand, Debug)]
@@ -248,6 +263,21 @@ impl Gallery {
     }
 }
 
+struct IpEngine {
+    pool: SessionPool,
+    input_name: String,
+    output_name: String,
+    gallery: RwLock<Gallery>,
+    bin_path: PathBuf,
+    meta_path: PathBuf,
+    model_name: String,
+    model_size_mb: f64,
+    provider: String,
+    emb_dim: usize,
+    hit_sim: f32,
+    review_sim: f32,
+}
+
 struct AppState {
     det_pool: SessionPool,
     rec_pool: SessionPool,
@@ -263,6 +293,7 @@ struct AppState {
     is_sface: bool,
     emb_dim: usize,
     workers: usize,
+    ip: Option<IpEngine>,
 }
 
 // ======================== Calibration & Helpers ========================
@@ -294,6 +325,12 @@ fn clean_subname(zh: &str, en: &str) -> String {
     String::new()
 }
 
+fn cos_to_ip_confidence(sim: f32) -> f32 {
+    let (s0, k) = (0.82f32, 30.0f32);
+    let pct = 100.0 / (1.0 + (-k * (sim - s0)).exp());
+    (pct.clamp(1.0, 99.9) * 10.0).round() / 10.0
+}
+
 fn category_label(cat: &str) -> &'static str {
     match cat {
         "politician" => "政治人物",
@@ -306,6 +343,12 @@ fn category_label(cat: &str) -> &'static str {
         "athlete_cn" => "华语运动员",
         "copyright_vip" => "版权肖像",
         "public_figure_lfw" | "wikidata_plus_lfw" => "公众人物",
+        "ip_anime" => "动漫/漫画 IP",
+        "ip_game" => "游戏 IP",
+        "ip_comic" => "美漫/漫画角色",
+        "ip_mascot" => "吉祥物/形象",
+        "ip_character" => "影视/动画角色",
+        "ip_logo" => "商标/徽标",
         "custom" => "自定义",
         _ => "未分类",
     }
@@ -388,6 +431,88 @@ fn embed_aligned(state: &AppState, aligned: &RgbImage, use_flip: bool) -> Result
     Ok(e1)
 }
 
+fn embed_ip(ip: &IpEngine, img: &RgbImage) -> Result<Vec<f32>> {
+    let resized = if img.dimensions() != (224, 224) {
+        image::imageops::resize(img, 224, 224, FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let mut x = Array4::<f32>::zeros((1, 3, 224, 224));
+    let plane = 224usize * 224usize;
+    let raw = resized.as_raw();
+    let xs = x.as_slice_mut().unwrap();
+    let inv127 = 1.0f32 / 127.5;
+    for i in 0..plane {
+        let si = i * 3;
+        xs[i] = (raw[si] as f32 - 127.5) * inv127;
+        xs[plane + i] = (raw[si + 1] as f32 - 127.5) * inv127;
+        xs[2 * plane + i] = (raw[si + 2] as f32 - 127.5) * inv127;
+    }
+    let mut sess = ip.pool.checkout();
+    let out = sess.run(ort::inputs![ip.input_name.as_str() => TensorRef::from_array_view(([1usize, 3, 224, 224], x.as_slice().unwrap()))?])?;
+    let (_, raw_out) = out[ip.output_name.as_str()].try_extract_tensor::<f32>()?;
+    let mut emb = raw_out.to_vec();
+    drop(out);
+    l2_norm(&mut emb);
+    Ok(emb)
+}
+
+fn check_ip(
+    ip: &IpEngine,
+    img: &RgbImage,
+    top_k: usize,
+    mask_identity: bool,
+) -> Result<(&'static str, Vec<serde_json::Value>, f64)> {
+    let t0 = Instant::now();
+    let emb = embed_ip(ip, img)?;
+    let matches: Vec<serde_json::Value> = {
+        let g = ip.gallery.read().unwrap();
+        g.search(&emb, top_k)
+            .into_iter()
+            .map(|(ci, sim)| {
+                let m = &g.meta[ci];
+                let zh = m.name_zh.trim();
+                let en = m.name_en.trim();
+                let display = if !zh.is_empty() { zh } else if !en.is_empty() { en } else { &m.qid };
+                let sub = clean_subname(zh, en);
+                let st = if sim >= ip.hit_sim { "hit" } else if sim >= ip.review_sim { "review" } else { "clear" };
+                if mask_identity {
+                    serde_json::json!({
+                        "category": m.category,
+                        "category_label": category_label(&m.category),
+                        "similarity": round_f(sim, 10000.0),
+                        "confidence": round_f(cos_to_ip_confidence(sim), 10.0),
+                        "status": st,
+                        "hit": sim >= ip.hit_sim,
+                    })
+                } else {
+                    serde_json::json!({
+                        "index": ci,
+                        "qid": m.qid,
+                        "name_zh": zh,
+                        "name_en": sub,
+                        "display_name": display,
+                        "category": m.category,
+                        "category_label": category_label(&m.category),
+                        "source": m.source,
+                        "similarity": round_f(sim, 10000.0),
+                        "confidence": round_f(cos_to_ip_confidence(sim), 10.0),
+                        "status": st,
+                        "hit": sim >= ip.hit_sim,
+                    })
+                }
+            })
+            .collect()
+    };
+    let status = matches
+        .first()
+        .and_then(|m| m["status"].as_str())
+        .map(|s| match s { "hit" => "hit", "review" => "review", _ => "clear" })
+        .unwrap_or("clear");
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Ok((status, matches, ms))
+}
+
 fn build_stats_json(state: &AppState) -> serde_json::Value {
     let g = state.gallery.read().unwrap();
     let uniq: HashSet<&str> = g.meta.iter().map(|m| m.qid.as_str()).collect();
@@ -398,7 +523,7 @@ fn build_stats_json(state: &AppState) -> serde_json::Value {
         *by_src.entry(m.source.clone()).or_default() += 1;
     }
     let (s0, k) = calib_params(state.is_sface);
-    serde_json::json!({
+    let mut stats = serde_json::json!({
         "engine": format!("Rust (axum + ort · {}w)", state.workers),
         "workers": state.workers,
         "rss_mb": (rss_mb() * 10.0).round() / 10.0,
@@ -413,7 +538,22 @@ fn build_stats_json(state: &AppState) -> serde_json::Value {
         "provider": state.provider,
         "by_category": by_cat,
         "by_source": by_src,
-    })
+        "ip_enabled": state.ip.is_some(),
+    });
+    if let Some(ip) = &state.ip {
+        let ig = ip.gallery.read().unwrap();
+        let iuniq: HashSet<&str> = ig.meta.iter().map(|m| m.qid.as_str()).collect();
+        stats["ip_model_name"] = serde_json::json!(ip.model_name);
+        stats["ip_model_size_mb"] = serde_json::json!(ip.model_size_mb);
+        stats["ip_emb_dim"] = serde_json::json!(ip.emb_dim);
+        stats["ip_unique_items"] = serde_json::json!(iuniq.len());
+        stats["ip_total_templates"] = serde_json::json!(ig.meta.len());
+        stats["ip_gallery_size_mb"] = serde_json::json!(((ig.embs_fp16.len() * 2) as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0);
+        stats["ip_provider"] = serde_json::json!(ip.provider);
+        stats["ip_hit_sim"] = serde_json::json!(ip.hit_sim);
+        stats["ip_review_sim"] = serde_json::json!(ip.review_sim);
+    }
+    stats
 }
 
 fn recognize_rgb(
@@ -559,7 +699,26 @@ fn recognize_rgb(
         face_results.push(obj);
     }
 
-    let total_ms = detect_ms + align_ms + embed_ms + search_ms;
+    // Dual-path: Anime / Game / Mascot / Logo IP check via SigLIP2 (when enabled & non-empty gallery)
+    let mut ip_payload: Option<(String, Vec<serde_json::Value>, f64)> = None;
+    if !strict_video {
+        if let Some(ip) = &state.ip {
+            let has_items = !ip.gallery.read().unwrap().meta.is_empty();
+            if has_items {
+                if let Ok((ist, imatches, ims)) = check_ip(ip, img, top_k.max(3), mask_identity) {
+                    if ist == "hit" {
+                        overall = "hit";
+                    } else if ist == "review" && overall == "clear" {
+                        overall = "review";
+                    }
+                    ip_payload = Some((ist.to_string(), imatches, ims));
+                }
+            }
+        }
+    }
+
+    let ip_ms = ip_payload.as_ref().map(|x| x.2).unwrap_or(0.0);
+    let total_ms = detect_ms + align_ms + embed_ms + search_ms + ip_ms;
     let decision = match overall {
         "hit" => "block",
         "review" => "review",
@@ -577,10 +736,15 @@ fn recognize_rgb(
             "align": (align_ms * 100.0).round() / 100.0,
             "embed": (embed_ms * 100.0).round() / 100.0,
             "search": (search_ms * 100.0).round() / 100.0,
+            "ip": (ip_ms * 100.0).round() / 100.0,
             "total": (total_ms * 100.0).round() / 100.0,
         },
         "throughput_fps": if total_ms > 0.01 { ((1000.0 / total_ms) * 10.0).round() / 10.0 } else { 0.0 },
     });
+    if let Some((ist, imatches, _)) = ip_payload {
+        out["ip_status"] = serde_json::json!(ist);
+        out["ip_matches"] = serde_json::json!(imatches);
+    }
     if draw {
         out["annotated_image"] = serde_json::json!(vis_img.as_ref().map(|v| encode_jpeg_b64(v, 90)).unwrap_or_default());
     }
@@ -1102,6 +1266,141 @@ async fn handle_delete(State(state): State<Arc<AppState>>, AxumPath(idx): AxumPa
     Json(serde_json::json!({ "ok": true, "removed": removed, "stats": build_stats_json(&state) })).into_response()
 }
 
+async fn handle_ip_enroll(State(state): State<Arc<AppState>>, mut mp: Multipart) -> impl IntoResponse {
+    let Some(ip) = state.ip.as_ref() else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "IP 检测引擎未启用（请配置 IP_ONNX）"}))).into_response();
+    };
+    let mut name = String::new();
+    let mut name_en = String::new();
+    let mut category = "ip_anime".to_string();
+    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    while let Ok(Some(field)) = mp.next_field().await {
+        match field.name().unwrap_or("") {
+            "name" => name = field.text().await.unwrap_or_default().trim().to_string(),
+            "name_en" => name_en = field.text().await.unwrap_or_default().trim().to_string(),
+            "category" => category = field.text().await.unwrap_or_else(|_| "ip_anime".into()).trim().to_string(),
+            "files" | "file" => {
+                let fnm = field.file_name().unwrap_or("upload").to_string();
+                if let Ok(b) = field.bytes().await { uploads.push((fnm, b.to_vec())); }
+            }
+            _ => {}
+        }
+    }
+    if name.is_empty() || uploads.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "请提供 name 和至少一张参考图 files"}))).into_response();
+    }
+    let _ = ip;
+    let sc = state.clone();
+    match tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let ip = sc.ip.as_ref().unwrap();
+        let qid = {
+            let g = ip.gallery.read().unwrap();
+            g.meta
+                .iter()
+                .find(|m| m.name_zh == name || (!m.name_en.is_empty() && m.name_en.eq_ignore_ascii_case(&name)))
+                .map(|m| m.qid.clone())
+                .unwrap_or_else(|| format!("IP:{}", &Uuid::new_v4().simple().to_string()[..8]))
+        };
+        let mut added_embs: Vec<f16> = Vec::new();
+        let mut added_meta: Vec<MetaEntry> = Vec::new();
+        let mut skipped = Vec::new();
+        for (tag, bytes) in uploads {
+            let img = match image::load_from_memory(&bytes) {
+                Ok(im) => im.to_rgb8(),
+                Err(_) => {
+                    skipped.push(serde_json::json!({"file": tag, "reason": "无法解析图片"}));
+                    continue;
+                }
+            };
+            let emb = embed_ip(ip, &img)?;
+            for v in emb { added_embs.push(f16::from_f32(v)); }
+            added_meta.push(MetaEntry {
+                qid: qid.clone(),
+                name_en: if name_en.is_empty() { name.clone() } else { name_en.clone() },
+                name_zh: name.clone(),
+                category: category.clone(),
+                sitelinks: 0,
+                source: "ip_enroll".into(),
+            });
+        }
+        if added_meta.is_empty() {
+            return Ok(serde_json::json!({"ok": false, "added": 0, "skipped": skipped}));
+        }
+        {
+            let mut g = ip.gallery.write().unwrap();
+            g.embs_f32.extend(added_embs.iter().map(|v| v.to_f32()));
+            g.embs_fp16.extend_from_slice(&added_embs);
+            g.meta.extend(added_meta.clone());
+            g.persist(&ip.bin_path, &ip.meta_path)?;
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "qid": qid,
+            "name": name,
+            "category": category,
+            "added": added_meta.len(),
+            "skipped": skipped,
+            "stats": build_stats_json(&sc),
+        }))
+    }).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"detail": e.to_string()}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"detail": e.to_string()}))).into_response(),
+    }
+}
+
+async fn handle_ip_gallery(State(state): State<Arc<AppState>>, Query(params): Query<GalleryQuery>) -> impl IntoResponse {
+    let Some(ip) = state.ip.as_ref() else {
+        return Json(serde_json::json!({ "enabled": false, "total_matched": 0, "items": [] })).into_response();
+    };
+    let ql = params.q.trim().to_lowercase();
+    let src = params.source.trim();
+    let g = ip.gallery.read().unwrap();
+    let mut items = Vec::new();
+    for (idx, m) in g.meta.iter().enumerate() {
+        if !src.is_empty() && m.source != src && m.category != src { continue; }
+        if !ql.is_empty() {
+            let hay = format!("{} {} {} {}", m.name_zh, m.name_en, m.qid, m.category).to_lowercase();
+            if !hay.contains(&ql) { continue; }
+        }
+        let zh = m.name_zh.trim();
+        let en = clean_subname(zh, &m.name_en);
+        items.push(serde_json::json!({
+            "index": idx,
+            "qid": m.qid,
+            "name_zh": zh,
+            "name_en": if !en.is_empty() || !zh.is_empty() { en } else { m.name_en.clone() },
+            "category": m.category,
+            "category_label": category_label(&m.category),
+            "source": m.source,
+            "sitelinks": m.sitelinks,
+        }));
+    }
+    let total = items.len();
+    items.truncate(params.limit.clamp(1, 200));
+    Json(serde_json::json!({ "enabled": true, "total_matched": total, "items": items })).into_response()
+}
+
+async fn handle_ip_delete(State(state): State<Arc<AppState>>, AxumPath(idx): AxumPath<usize>) -> impl IntoResponse {
+    let Some(ip) = state.ip.as_ref() else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "IP 检测引擎未启用"}))).into_response();
+    };
+    let mut g = ip.gallery.write().unwrap();
+    if idx >= g.meta.len() {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"detail": "条目不存在"}))).into_response();
+    }
+    let removed = g.meta.remove(idx);
+    let dim = g.emb_dim;
+    let start = idx * dim;
+    g.embs_fp16.drain(start..start + dim);
+    g.embs_f32.drain(start..start + dim);
+    if let Err(e) = g.persist(&ip.bin_path, &ip.meta_path) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"detail": e.to_string()}))).into_response();
+    }
+    drop(g);
+    Json(serde_json::json!({ "ok": true, "removed": removed, "stats": build_stats_json(&state) })).into_response()
+}
+
 // ======================== Initialization ========================
 
 fn build_session(path: &str, use_cuda: bool) -> Result<(Session, &'static str)> {
@@ -1157,7 +1456,7 @@ fn init_state(cli: &Cli, workers_override: Option<usize>) -> Result<Arc<AppState
     };
     let is_sface = mode_str.eq_ignore_ascii_case("sface");
 
-    let state = AppState {
+    let mut state = AppState {
         det_pool: SessionPool::new(det_sessions),
         rec_pool: SessionPool::new(rec_sessions),
         rec_input,
@@ -1172,6 +1471,7 @@ fn init_state(cli: &Cli, workers_override: Option<usize>) -> Result<Arc<AppState
         is_sface,
         emb_dim: 0,
         workers,
+        ip: None,
     };
 
     // Warmup all worker slots & detect output dim
@@ -1199,9 +1499,65 @@ fn init_state(cli: &Cli, workers_override: Option<usize>) -> Result<Arc<AppState
         rss_mb(),
     );
 
-    let mut state = state;
+    // Optional SigLIP2 IP Guard engine
+    let ip_engine = if !cli.ip_onnx.is_empty() && PathBuf::from(&cli.ip_onnx).exists() {
+        let mut ip_sessions = Vec::with_capacity(workers);
+        let mut ip_prov = "CPUExecutionProvider".to_string();
+        for i in 0..workers {
+            let (s, prov) = build_session(&cli.ip_onnx, true)?;
+            if i == 0 { ip_prov = prov.to_string(); }
+            ip_sessions.push(s);
+        }
+        let ip_input = ip_sessions[0].inputs[0].name.clone();
+        let ip_output = ip_sessions[0]
+            .outputs
+            .iter()
+            .find(|o| o.name.contains("pool"))
+            .unwrap_or_else(|| ip_sessions[0].outputs.last().unwrap())
+            .name
+            .clone();
+        let ip_model_name = PathBuf::from(&cli.ip_onnx).file_name().unwrap().to_string_lossy().to_string();
+        let ip_model_size_mb = (fs::metadata(&cli.ip_onnx)?.len() as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0;
+        let mut ip = IpEngine {
+            pool: SessionPool::new(ip_sessions),
+            input_name: ip_input,
+            output_name: ip_output,
+            gallery: RwLock::new(Gallery { emb_dim: 0, embs_fp16: vec![], embs_f32: vec![], meta: vec![] }),
+            bin_path: cli.ip_gallery_bin.clone(),
+            meta_path: cli.ip_gallery_meta.clone(),
+            model_name: ip_model_name,
+            model_size_mb: ip_model_size_mb,
+            provider: ip_prov,
+            emb_dim: 0,
+            hit_sim: cli.ip_hit_sim,
+            review_sim: cli.ip_review_sim,
+        };
+        let mut ip_dim = 0usize;
+        for _ in 0..workers {
+            ip_dim = embed_ip(&ip, &RgbImage::new(224, 224))?.len();
+        }
+        let ip_gal = Gallery::load(&cli.ip_gallery_bin, &cli.ip_gallery_meta, ip_dim)?;
+        println!(
+            "[face-guard-rs] IP engine enabled | {} templates ({:.2} MB FP16, {}d) | model={} ({:.2} MB) | {} | hit>={:.2} rev>={:.2}",
+            ip_gal.meta.len(),
+            (ip_gal.embs_fp16.len() * 2) as f64 / (1024.0 * 1024.0),
+            ip_dim,
+            ip.model_name,
+            ip.model_size_mb,
+            ip.provider,
+            ip.hit_sim,
+            ip.review_sim,
+        );
+        ip.emb_dim = ip_dim;
+        ip.gallery = RwLock::new(ip_gal);
+        Some(ip)
+    } else {
+        None
+    };
+
     state.emb_dim = emb_dim;
     state.gallery = RwLock::new(gallery);
+    state.ip = ip_engine;
     Ok(Arc::new(state))
 }
 
@@ -1347,6 +1703,9 @@ async fn run_server(state: Arc<AppState>, port: u16) -> Result<()> {
         .route("/api/enroll", post(handle_enroll))
         .route("/api/gallery", get(handle_gallery))
         .route("/api/gallery/:idx", delete(handle_delete))
+        .route("/api/ip/enroll", post(handle_ip_enroll))
+        .route("/api/ip/gallery", get(handle_ip_gallery))
+        .route("/api/ip/gallery/:idx", delete(handle_ip_delete))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;

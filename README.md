@@ -12,9 +12,9 @@
   - 生产级高并发 API：`GET /healthz`、`POST /api/v1/check`（原生支持**原始二进制 `image/*` / `application/octet-stream`**、`multipart/form-data` 和 JSON `image_base64`，支持 `mask_identity=true` 脱敏模式，直接返回 `decision: block | review | allow`）。
   - 控制台工作台：左右分栏操作台、**支持剪贴板直接粘贴图片（`Cmd/Ctrl + V`）**、拖动阈值滑块**前端即时重算**（无需重复上传）、检测到的人脸缩略图一键录入底库队列。
   - CLI 子命令：`serve`、`check`、`enroll`、`stats`、`bench`。
-- **双模识别支持**（环境变量一键切换，自动识别 `128` / `512` 维）：
-  - 默认：**`fal/AuraFace-v1`**（`Apache-2.0`，248.6 MB，512 维，LFW `99.52%`）——适合 GPU 服务器。
-  - 可选：**`SFace`**（`Apache-2.0`，36.9 MB，128 维，LFW `99.22%`）——适合纯 CPU / 边缘设备。
+- **双路合规检测（可选）**：
+  - **真人肖像路**：`YuNet` + `AuraFace-v1`（默认，512 维，GPU 优选）或 `SFace`（128 维，CPU 优选）。
+  - **动漫 / 游戏 / 吉祥物 IP 路**：配置 `IP_ONNX`（如 `google/siglip2-base-patch16-224` `Apache-2.0` ONNX，768 维）后自动启用，支持 `POST /api/ip/enroll` 零重训动态录入 IP 参考图，未配置时零开销关闭。
 - **百分制可信度 & 防误报门控**：
   - 使用 Sigmoid 校准将原始余弦相似度映射为直观的 **`1–100%` 可信度**。
   - 视频自动过滤低置信度、过小、模糊、越界黑边裁切及极端侧脸。
@@ -40,6 +40,7 @@
 | **HTTP `POST /api/v1/check` · `2w`（`image/jpeg` 原始二进制）** | 100 | `109.1` | `71.04 ms` | `108.58 ms` | `152.46 ms` | `1425.5 MB` |
 | **HTTP `POST /api/v1/check` · `2w`（`multipart/form-data`）** | 100 | **`118.3`** | **`63.88 ms`** | `111.61 ms` | **`118.70 ms`** | `1425.5 MB` |
 | HTTP `POST /api/v1/check` · `2w`（JSON `base64`） | 100 | `116.6` | `67.63 ms` | **`92.86 ms`** | `128.79 ms` | `1425.5 MB` |
+| **双路引擎（Face + `SigLIP 2` IP）· `2w`** | 60 | **`72.6`** | `100.84 ms` | `152.46 ms` | `165.63 ms` | `1961.5 MB` |
 
 > 带宽/序列化对比（同一张 `303.1 KB` JPEG）：原始二进制 `303.1 KB`、multipart `303.2 KB`、JSON base64 **`404.2 KB`（+33.3% 体积膨胀）**。内网吞吐接近（瓶颈在 GPU 推理），但公网带宽与 CPU 编解码开销推荐优先使用原始二进制或 `multipart/form-data`。
 >
@@ -136,7 +137,10 @@ cargo run --release -- serve --port 8080 --workers 2
 | `/api/enroll` | `POST` | Multipart 动态录入人脸模板（免重训） |
 | `/api/gallery` | `GET` | 查询/搜索底库条目 |
 | `/api/gallery/:idx` | `DELETE` | 按索引删除底库模板 |
-| `/api/stats` | `GET` | 运行时统计（模型、维度、底库分布、RSS） |
+| `/api/ip/enroll` | `POST` | Multipart 动态录入动漫 / 游戏 / 吉祥物 IP 参考图（需启用 `IP_ONNX`） |
+| `/api/ip/gallery` | `GET` | 查询/搜索 IP 库条目 |
+| `/api/ip/gallery/:idx` | `DELETE` | 按索引删除 IP 库模板 |
+| `/api/stats` | `GET` | 运行时统计（模型、维度、底库分布、IP 引擎状态、RSS） |
 
 ### 调用示例：`POST /api/v1/check`
 
@@ -272,6 +276,12 @@ curl -s http://127.0.0.1:8080/api/v1/check \
 | `copyright_vip` | `版权肖像` | 签约 / 受保护版权肖像（CLI `enroll` 默认值） |
 | `public_figure_lfw` / `wikidata_plus_lfw` | `公众人物` | 通用公众人物 |
 | `custom` | `自定义` | 自定义分类（Web/API `enroll` 默认值） |
+| `ip_anime` | `动漫/漫画 IP` | 动漫 / 漫画角色（`POST /api/ip/enroll` 默认值） |
+| `ip_game` | `游戏 IP` | 游戏角色 / 形象 |
+| `ip_comic` | `美漫/漫画角色` | 超级英雄 / 漫画角色 |
+| `ip_mascot` | `吉祥物/形象` | 吉祥物 / 品牌形象 |
+| `ip_character` | `影视/动画角色` | 影视 / 动画角色 |
+| `ip_logo` | `商标/徽标` | 商标 / 徽标 |
 | *其他* | `未分类` | 任意自定义 `category` 未命中内置映射时 |
 
 #### HTTP 错误码
@@ -316,6 +326,11 @@ face-guard-rs bench --input photo.jpg --workers 2 -c 8 -n 120
 | `GALLERY_BIN` | `./data/watchlist_embeddings_fp16.bin` | FP16 向量矩阵文件 |
 | `GALLERY_META` | `./data/watchlist_meta.json` | 底库元数据 JSON |
 | `INDEX_HTML` | `./static/index.html` | 前端控制台页面路径 |
+| `IP_ONNX` | 空（默认关闭） | `SigLIP 2` ONNX 视觉模型路径（配置后自动启用 IP 检测路） |
+| `IP_GALLERY_BIN` | `./data/ip_embeddings_fp16.bin` | IP FP16 向量矩阵文件 |
+| `IP_GALLERY_META` | `./data/ip_meta.json` | IP 元数据 JSON |
+| `IP_HIT_SIM` | `0.89` | IP 拦截阈值（实测普通真人 max `0.838`） |
+| `IP_REVIEW_SIM` | `0.84` | IP 灰区复核阈值 |
 | `ORT_DYLIB_PATH` | — | ONNX Runtime 动态库路径 |
 
 ## 推荐阈值（基于 `1:13,355` 同族群真实误报压测）
