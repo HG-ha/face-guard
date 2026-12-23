@@ -1,0 +1,39 @@
+# Build artifacts
+target/
+dist/
+Cargo.lock
+
+# Datasets, portraits, media & generated biometric galleries (DO NOT COMMIT)
+data/*
+!data/.gitkeep
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.bmp
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.bin
+*.npy
+*.npz
+*.jsonl
+watchlist_meta.json
+
+# Model weights (download via README instructions)
+models/*
+!models/.gitkeep
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.zip
+*.tgz
+
+# Logs & misc
+*.log
+__pycache__/
+.DS_Store
+.env

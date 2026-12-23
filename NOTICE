@@ -1,0 +1,18 @@
+Third-Party Notices & Model Licenses
+====================================
+
+This repository contains ONLY source code and documentation. Model weights and
+face datasets are NOT bundled and must be downloaded separately by the user.
+
+Recommended Commercially Permissive Model Stack:
+- Face Detection: OpenCV Zoo YuNet (`face_detection_yunet_2023mar.onnx`)
+  License: MIT License
+  Source: https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+
+- Face Recognition: fal/AuraFace-v1 (`glintr100.onnx`)
+  License: Apache License, Version 2.0
+  Source: https://huggingface.co/fal/AuraFace-v1
+
+Core Runtime Dependencies:
+- ONNX Runtime (`ort` Rust crate) — MIT License
+- axum, tokio, rayon, serde, image, fast_image_resize, half — MIT / Apache-2.0

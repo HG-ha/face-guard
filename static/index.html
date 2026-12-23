@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>肖像合规检测控制台 · FaceGuard</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --surface: #ffffff;
+    --surface-sub: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --ink: #111827;
+    --ink-2: #4b5563;
+    --ink-3: #6b7280;
+    --primary: #111827;
+    --primary-hover: #1f2937;
+    --hit: #dc2626;
+    --hit-bg: #fef2f2;
+    --hit-bd: #fecaca;
+    --review: #b45309;
+    --review-bg: #fffbeb;
+    --review-bd: #fde68a;
+    --clear: #047857;
+    --clear-bg: #ecfdf5;
+    --clear-bd: #a7f3d0;
+    --bar-bg: #e5e7eb;
+    --bar-fill: #374151;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Navigation Bar */
+  .topbar {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 20;
+  }
+  .topbar-inner {
+    max-width: 1200px; margin: 0 auto; padding: 0 20px;
+    height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 15px; letter-spacing: -0.01em; color: var(--ink); }
+  .brand-mark {
+    width: 24px; height: 24px; border-radius: 5px; background: var(--ink); color: #fff;
+    display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  }
+  .nav-tabs { display: flex; gap: 4px; height: 100%; }
+  .nav-tab {
+    background: none; border: none; border-bottom: 2px solid transparent;
+    padding: 0 14px; height: 100%; cursor: pointer;
+    font-size: 13.5px; font-weight: 500; color: var(--ink-3);
+    transition: color .12s, border-color .12s;
+  }
+  .nav-tab:hover { color: var(--ink); }
+  .nav-tab.active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+  .topbar-meta { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* Main container */
+  .container { max-width: 1200px; margin: 0 auto; padding: 20px 20px 56px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  /* Metrics strip */
+  .kpi-row {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px; margin-bottom: 16px;
+  }
+  @media (max-width: 760px) { .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px 16px;
+  }
+  .kpi-label { font-size: 12px; color: var(--ink-3); }
+  .kpi-value { font-size: 20px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+
+  /* Cards */
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    overflow: hidden; margin-bottom: 16px;
+  }
+  .card-hd {
+    padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface-sub);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .card-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+  .card-bd { padding: 16px; }
+
+  .split { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 16px; align-items: start; }
+  @media (max-width: 880px) { .split { grid-template-columns: 1fr; } }
+
+  /* Dropzone */
+  .drop {
+    border: 1.5px dashed var(--border-strong); border-radius: var(--radius);
+    background: var(--surface-sub); padding: 28px 16px; text-align: center;
+    cursor: pointer; transition: border-color .12s, background .12s;
+  }
+  .drop:hover, .drop.drag { border-color: var(--ink); background: #f3f4f6; }
+  .drop-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+  .drop-sub { font-size: 12.5px; color: var(--ink-3); margin-top: 4px; }
+
+  /* Controls */
+  .form-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-top: 14px; }
+  .field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 150px; }
+  .field label { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+  input[type=text], input[type=number], select {
+    height: 36px; padding: 0 10px; font-size: 13.5px; color: var(--ink);
+    background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; outline: none;
+  }
+  input[type=text]:focus, input[type=number]:focus, select:focus { border-color: var(--ink); }
+  input[type=range] { accent-color: var(--ink); height: 28px; cursor: pointer; }
+  .btn {
+    height: 36px; padding: 0 18px; border: none; border-radius: 6px;
+    background: var(--primary); color: #fff; font-size: 13.5px; font-weight: 550;
+    cursor: pointer; transition: background .12s; white-space: nowrap;
+  }
+  .btn:hover { background: var(--primary-hover); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-secondary {
+    height: 36px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 6px;
+    background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer;
+  }
+  .btn-secondary:hover { background: var(--surface-sub); }
+  .btn-link {
+    background: none; border: 1px solid var(--border); border-radius: 5px;
+    padding: 3px 8px; font-size: 12px; color: var(--ink-2); cursor: pointer;
+  }
+  .btn-link:hover { border-color: var(--hit); color: var(--hit); }
+
+  .hint-line {
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+    font-size: 12px; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 16px;
+  }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+
+  /* Preview & Result */
+  .img-frame {
+    background: #f3f4f6; border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .img-frame img { width: 100%; height: auto; display: block; }
+
+  .face-item {
+    border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-bottom: 12px;
+  }
+  .face-item:last-child { margin-bottom: 0; }
+  .face-head {
+    padding: 10px 12px; background: var(--surface-sub); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .face-head-left { display: flex; align-items: center; gap: 10px; }
+  .face-thumb {
+    width: 44px; height: 44px; border-radius: 5px; object-fit: cover;
+    border: 1px solid var(--border); background: #fff;
+  }
+  .badge {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 4px;
+    font-size: 11.5px; font-weight: 600; border: 1px solid transparent;
+  }
+  .badge-hit { color: var(--hit); background: var(--hit-bg); border-color: var(--hit-bd); }
+  .badge-review { color: var(--review); background: var(--review-bg); border-color: var(--review-bd); }
+  .badge-clear { color: var(--clear); background: var(--clear-bg); border-color: var(--clear-bd); }
+  .badge-cat { color: var(--ink-2); background: #f3f4f6; border-color: var(--border); font-weight: 500; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  tr:last-child td { border-bottom: none; }
+  th { font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.02em; background: #fcfcfd; }
+
+  .score-cell { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+  .bar { width: 64px; height: 5px; background: var(--bar-bg); border-radius: 3px; overflow: hidden; flex-shrink: 0; }
+  .bar-i { height: 100%; border-radius: 3px; }
+
+  .thumb-strip { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+  .thumb-box { border: 1px solid var(--border); border-radius: 6px; padding: 6px; background: var(--surface-sub); text-align: center; font-size: 11.5px; color: var(--ink-3); }
+  .thumb-box img { width: 68px; height: 68px; border-radius: 4px; object-fit: cover; display: block; margin-bottom: 4px; }
+
+  .notice {
+    margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 13px;
+    border: 1px solid var(--border); background: var(--surface-sub);
+  }
+  .notice.ok { background: var(--clear-bg); border-color: var(--clear-bd); color: var(--clear); }
+  .notice.err { background: var(--hit-bg); border-color: var(--hit-bd); color: var(--hit); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--ink-3); font-size: 12px; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div style="display:flex;align-items:center;gap:28px;height:100%">
+      <div class="brand">
+        <div class="brand-mark">FG</div>
+        <span>FaceGuard 肖像检测控制台</span>
+      </div>
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-tab="detect">识别测试</button>
+        <button class="nav-tab" data-tab="enroll">底库录入</button>
+        <button class="nav-tab" data-tab="gallery">底库管理</button>
+      </nav>
+    </div>
+    <div class="topbar-meta" id="topMeta">连接中…</div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- KPI Strip -->
+  <section class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">去重人物总数</div>
+      <div class="kpi-value" id="kpiPeople">—</div>
+      <div class="kpi-sub">含政要 / 明星 / 公众人物</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">特征模板总数</div>
+      <div class="kpi-value" id="kpiTemplates">—</div>
+      <div class="kpi-sub" id="kpiDim">L2 归一化特征向量</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">向量底库体积</div>
+      <div class="kpi-value" id="kpiGalleryMb">—</div>
+      <div class="kpi-sub">FP16 紧凑矩阵（与 Rust 共用）</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">当前推理模型</div>
+      <div class="kpi-value" id="kpiModelMb">—</div>
+      <div class="kpi-sub" id="kpiModelName">loading…</div>
+    </div>
+  </section>
+
+  <!-- TAB 1: DETECT -->
+  <section id="tab-detect" class="panel active">
+    <div class="card">
+      <div class="card-hd">
+        <span class="card-title">上传待检测素材</span>
+        <span class="muted">支持 JPG / PNG / WebP 图片及 MP4 / MOV / WebM 视频</span>
+      </div>
+      <div class="card-bd">
+        <div class="drop" id="detectDrop">
+          <input type="file" id="detectFile" accept="image/*,video/*" hidden />
+          <div class="drop-title" id="detectFileTitle">点击选择或拖拽文件至此</div>
+          <div class="drop-sub" id="detectFileSub">检测阶段自动多尺度缩放，兼容高清特写与合照小脸</div>
+        </div>
+        <div class="form-row">
+          <div class="field" style="max-width:260px">
+            <label>告警阈值（Hit）：<span class="mono" id="hitVal">0.55</span></label>
+            <input type="range" id="hitRange" min="0.20" max="0.80" step="0.01" value="0.55" />
+          </div>
+          <div class="field" style="max-width:260px">
+            <label>灰区复核（Review）：<span class="mono" id="revVal">0.46</span></label>
+            <input type="range" id="revRange" min="0.15" max="0.65" step="0.01" value="0.46" />
+          </div>
+          <div class="field" style="max-width:110px">
+            <label>返回候选数</label>
+            <input type="number" id="topK" min="1" max="15" value="5" />
+          </div>
+          <div class="field" style="max-width:120px">
+            <label>视频抽帧 (fps)</label>
+            <input type="number" id="sampleFps" min="0.2" max="5" step="0.2" value="1.0" />
+          </div>
+          <button class="btn" id="runDetect">开始检测</button>
+        </div>
+        <div class="hint-line">
+          <span><span class="dot" style="background:var(--hit)"></span><b>≥ 告警阈值且 gap≥0.05</b>：高置信度命中（1:13k 压测误报 ~1%）</span>
+          <span><span class="dot" style="background:var(--review)"></span><b>灰区复核</b>：建议人工或二次模型复核</span>
+          <span><span class="dot" style="background:var(--clear)"></span><b>&lt; 复核阈值</b>：未命中放行</span>
+          <span class="muted" style="margin-left:auto">注：原始余弦相似度与商业 API 的百分制分值不同</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="detectResult" style="display:none">
+      <div class="split" id="detectImgWrap">
+        <div class="card">
+          <div class="card-hd">
+            <span class="card-title">检测标注预览</span>
+            <span class="muted mono" id="latencyText"></span>
+          </div>
+          <div class="card-bd">
+            <div class="img-frame"><img id="annotatedImg" alt="annotated result" /></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hd">
+            <span class="card-title" id="faceSummaryTitle">识别结果</span>
+            <span class="muted" id="thresholdSummary"></span>
+          </div>
+          <div class="card-bd" id="faceList"></div>
+        </div>
+      </div>
+
+      <div class="card" id="detectVideoWrap" style="display:none">
+        <div class="card-hd">
+          <span class="card-title" id="videoSummaryTitle">视频命中汇总</span>
+        </div>
+        <div class="card-bd" id="videoSummary"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: ENROLL -->
+  <section id="tab-enroll" class="panel">
+    <div class="card">
+      <div class="card-hd">
+        <span class="card-title">新增人物或补充多角度参考照（免重训，即时生效）</span>
+      </div>
+      <div class="card-bd">
+        <div class="form-row" style="margin-top:0">
+          <div class="field">
+            <label>人物姓名（必填）</label>
+            <input type="text" id="enName" placeholder="例如：鄧紫棋 / 张三" />
+          </div>
+          <div class="field">
+            <label>英文名 / 别名（可选）</label>
+            <input type="text" id="enNameEn" placeholder="例如：G.E.M." />
+          </div>
+          <div class="field" style="max-width:210px">
+            <label>人员分类</label>
+            <select id="enCategory">
+              <option value="copyright_vip">版权肖像</option>
+              <option value="politician">政治人物</option>
+              <option value="celebrity">明星 / 公众人物</option>
+              <option value="custom">自定义</option>
+            </select>
+          </div>
+        </div>
+        <div class="drop" id="enrollDrop" style="margin-top:14px">
+          <input type="file" id="enrollFiles" accept="image/*,video/*" multiple hidden />
+          <div class="drop-title" id="enrollFileTitle">点击或拖拽 1 至多张参考照片（或短视频）</div>
+          <div class="drop-sub" id="enrollFileSub">建议每位重点人物录入 3~5 张不同角度、光线、妆造的清晰人脸</div>
+        </div>
+        <div class="form-row" style="justify-content:space-between;align-items:center">
+          <span class="muted">入库时自动执行对齐与模糊过滤，并原子写入 <span class="mono">.npy / .bin / .json</span>。</span>
+          <button class="btn" id="runEnroll">提取特征并入库</button>
+        </div>
+        <div id="enrollNotice"></div>
+        <div id="enrollThumbs" class="thumb-strip"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: GALLERY -->
+  <section id="tab-gallery" class="panel">
+    <div class="card">
+      <div class="card-hd">
+        <span class="card-title">底库条目检索</span>
+        <span class="muted" id="galCount"></span>
+      </div>
+      <div class="card-bd">
+        <div class="form-row" style="margin-top:0">
+          <input type="text" id="galQuery" placeholder="按中文名、英文名、ID 或类别检索（如 胡歌 / 鄧紫棋 / Trump）" style="flex:1;min-width:240px" />
+          <select id="galSource">
+            <option value="">全部来源</option>
+            <option value="web_enroll">手动录入 (web_enroll)</option>
+            <option value="wikidata_cn">华语公众人物 (wikidata_cn)</option>
+            <option value="wikidata_living">全球在世人物 (wikidata_living)</option>
+            <option value="wikidata_v1">全球高知名度 (wikidata_v1)</option>
+            <option value="lfw">LFW 基准库 (lfw)</option>
+          </select>
+          <button class="btn-secondary" id="galSearchBtn">检索</button>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr><th>姓名</th><th>英文名 / 别名</th><th>类别</th><th>来源</th><th>ID</th><th style="width:76px">操作</th></tr>
+        </thead>
+        <tbody id="galBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+// Navigation
+document.querySelectorAll('.nav-tab').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    $('#tab-' + btn.dataset.tab).classList.add('active');
+    if (btn.dataset.tab === 'gallery') loadGallery();
+  };
+});
+
+async function refreshStats() {
+  const r = await fetch('/api/stats');
+  const s = await r.json();
+  $('#kpiPeople').textContent = s.unique_people.toLocaleString();
+  $('#kpiTemplates').textContent = s.total_templates.toLocaleString();
+  $('#kpiGalleryMb').textContent = `${s.gallery_size_mb} MB`;
+  $('#kpiModelMb').textContent = `${s.model_size_mb} MB`;
+  $('#kpiModelName').textContent = `${s.model_name} · ${s.provider.replace('ExecutionProvider','')}`; if (s.emb_dim) $('#kpiDim').textContent = `${s.emb_dim} 维 L2 归一化向量`;
+  const eng = s.engine || 'Python'; const rss = s.rss_mb ? ` · RSS ${s.rss_mb} MB` : ''; $('#topMeta').textContent = `${eng}${rss} · ${s.unique_people.toLocaleString()} 人`;
+}
+
+function bindDrop(dropSel, inputSel, titleSel, subSel, multi=false) {
+  const drop = $(dropSel), inp = $(inputSel), t = $(titleSel), sub = $(subSel);
+  drop.onclick = () => inp.click();
+  ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('drag'); }));
+  ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('drag'); }));
+  drop.addEventListener('drop', e => { inp.files = e.dataTransfer.files; update(); });
+  inp.addEventListener('change', update);
+  function update() {
+    if (!inp.files.length) return;
+    if (multi) {
+      t.textContent = `已选择 ${inp.files.length} 个文件`;
+      sub.textContent = Array.from(inp.files).slice(0, 4).map(f => f.name).join('、') + (inp.files.length > 4 ? ' …' : '');
+    } else {
+      const f = inp.files[0];
+      t.textContent = f.name;
+      sub.textContent = `大小 ${(f.size / 1024).toFixed(1)} KB`;
+    }
+  }
+}
+bindDrop('#detectDrop', '#detectFile', '#detectFileTitle', '#detectFileSub', false);
+bindDrop('#enrollDrop', '#enrollFiles', '#enrollFileTitle', '#enrollFileSub', true);
+
+$('#hitRange').oninput = e => {
+  const v = Number(e.target.value);
+  $('#hitVal').textContent = v.toFixed(2);
+  if (Number($('#revRange').value) > v) {
+    $('#revRange').value = Math.max(0.20, v - 0.05).toFixed(2);
+    $('#revVal').textContent = Number($('#revRange').value).toFixed(2);
+  }
+};
+$('#revRange').oninput = e => $('#revVal').textContent = Number(e.target.value).toFixed(2);
+
+function statusBadge(st) {
+  if (st === 'hit') return '<span class="badge badge-hit">命中告警</span>';
+  if (st === 'review') return '<span class="badge badge-review">灰区复核</span>';
+  return '<span class="badge badge-clear">未命中</span>';
+}
+
+function barColor(st) {
+  if (st === 'hit') return 'var(--hit)';
+  if (st === 'review') return 'var(--review)';
+  return '#6b7280';
+}
+
+window.quickEnroll = (name) => {
+  document.querySelector('[data-tab="enroll"]').click();
+  $('#enName').value = name;
+  $('#enName').focus();
+};
+
+// Detect
+$('#runDetect').onclick = async () => {
+  const inp = $('#detectFile');
+  if (!inp.files.length) { alert('请先选择待检测图片或视频'); return; }
+  const btn = $('#runDetect'); btn.disabled = true; btn.textContent = '检测中…';
+  try {
+    const fd = new FormData();
+    fd.append('file', inp.files[0]);
+    fd.append('threshold', $('#hitRange').value);
+    fd.append('review_threshold', $('#revRange').value);
+    fd.append('top_k', $('#topK').value);
+    fd.append('sample_fps', $('#sampleFps').value);
+    const r = await fetch('/api/detect', { method: 'POST', body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || '检测失败');
+
+    $('#detectResult').style.display = 'block';
+    if (data.type === 'image') {
+      $('#detectImgWrap').style.display = 'grid';
+      $('#detectVideoWrap').style.display = 'none';
+      $('#annotatedImg').src = data.annotated_image;
+      const l = data.latency_ms;
+      const al = l.align !== undefined ? ` · align ${l.align}ms` : ''; const fps = data.throughput_fps ? ` · ${data.throughput_fps} req/s` : ''; $('#latencyText').textContent = `det ${l.detect}ms${al} · emb ${l.embed}ms · search ${l.search}ms · total ${l.total}ms${fps}`;
+      $('#faceSummaryTitle').textContent = `识别结果（${data.face_count} 张人脸）`;
+      $('#thresholdSummary').textContent = `告警 ≥ ${data.threshold.toFixed(2)} / 复核 ≥ ${data.review_threshold.toFixed(2)}`;
+      $('#faceList').innerHTML = data.faces.length ? data.faces.map(f => `
+        <div class="face-item">
+          <div class="face-head">
+            <div class="face-head-left">
+              <img class="face-thumb" src="${f.face_thumb}" />
+              <div>
+                <div style="font-weight:600;font-size:13.5px">人脸 #${f.face_id}</div>
+                <div class="muted mono">det=${Number(f.det_score).toFixed(3)} · blur=${Number(f.blur).toFixed(1)}${f.margin_gap !== undefined ? ` · gap=${Number(f.margin_gap).toFixed(3)}` : ""}</div>
+              </div>
+            </div>
+            ${statusBadge(f.status)}
+          </div>
+          <table>
+            <thead><tr><th>候选人物</th><th>分类</th><th style="width:155px">余弦相似度</th><th style="width:68px"></th></tr></thead>
+            <tbody>
+              ${f.top_matches.map(m => {
+                const pct = Math.max(0, Math.min(100, m.similarity * 100));
+                const sub = (m.name_en && m.name_en !== m.display_name) ? ` <span class="muted">${esc(m.name_en)}</span>` : '';
+                return `
+                  <tr>
+                    <td><b>${esc(m.display_name)}</b>${sub}</td>
+                    <td><span class="badge badge-cat">${esc(m.category_label)}</span></td>
+                    <td>
+                      <div class="score-cell">
+                        <div class="bar"><div class="bar-i" style="width:${pct.toFixed(1)}%;background:${barColor(m.status)}"></div></div>
+                        <span class="mono" style="font-weight:600;color:${m.status === 'hit' ? 'var(--hit)' : (m.status === 'review' ? 'var(--review)' : 'var(--ink)')}">${m.similarity.toFixed(4)}</span>
+                      </div>
+                    </td>
+                    <td style="text-align:right"><button class="btn-link" onclick="quickEnroll('${esc(m.display_name)}')">补图</button></td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `).join('') : '<div class="muted">未检测到有效人脸。</div>';
+    } else {
+      $('#detectImgWrap').style.display = 'none';
+      $('#detectVideoWrap').style.display = 'block';
+      $('#videoSummaryTitle').textContent = `视频抽检 ${data.sampled_frames} 帧（${data.latency_ms ? 'det '+data.latency_ms.detect+'ms · emb '+data.latency_ms.embed+'ms · search '+data.latency_ms.search+'ms · total '+data.latency_ms.total+'ms' : 'fps='+data.fps}），命中/复核 ${data.hit_count} 次`;
+      $('#videoSummary').innerHTML = data.summary.length ? `
+        <table>
+          <thead><tr><th>缩略图</th><th>人物</th><th>分类</th><th>状态</th><th>最高相似度</th><th>首次出现</th><th>命中帧数</th></tr></thead>
+          <tbody>
+            ${data.summary.map(s => `
+              <tr>
+                <td><img class="face-thumb" src="${s.face_thumb}" /></td>
+                <td><b>${esc(s.display_name)}</b></td>
+                <td><span class="badge badge-cat">${esc(s.category_label)}</span></td>
+                <td>${statusBadge(s.status)}</td>
+                <td class="mono" style="font-weight:600">${s.max_similarity.toFixed(4)}</td>
+                <td class="mono">${s.first_time_sec}s</td>
+                <td class="mono">${s.hit_count}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>` : '<div class="muted">当前阈值下未检测到命中或灰区人员。</div>';
+    }
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '开始检测';
+  }
+};
+
+// Enroll
+$('#runEnroll').onclick = async () => {
+  const name = $('#enName').value.trim();
+  const inp = $('#enrollFiles');
+  if (!name) { alert('请填写人物姓名'); return; }
+  if (!inp.files.length) { alert('请至少选择 1 张照片或 1 段视频'); return; }
+  const btn = $('#runEnroll'); btn.disabled = true; btn.textContent = '入库中…';
+  $('#enrollNotice').innerHTML = ''; $('#enrollThumbs').innerHTML = '';
+  try {
+    const fd = new FormData();
+    fd.append('name', name);
+    fd.append('name_en', $('#enNameEn').value.trim());
+    fd.append('category', $('#enCategory').value);
+    Array.from(inp.files).forEach(f => fd.append('files', f));
+    const r = await fetch('/api/enroll', { method: 'POST', body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || '入库失败');
+    if (!data.ok) {
+      $('#enrollNotice').innerHTML = `<div class="notice err">入库失败：${esc(data.message)}</div>`;
+    } else {
+      const skip = data.skipped.length ? `（跳过 ${data.skipped.length} 项：${data.skipped.map(x => esc(x.reason)).join('、')}）` : '';
+      $('#enrollNotice').innerHTML = `<div class="notice ok">已为 <b>${esc(data.name)}</b>（<span class="mono">${esc(data.qid)}</span>）新增 <b>${data.added}</b> 条模板，已即时生效。${skip}</div>`;
+      $('#enrollThumbs').innerHTML = data.thumbs.map(t => `<div class="thumb-box"><img src="${t.thumb}" />blur ${t.blur}</div>`).join('');
+      refreshStats();
+    }
+  } catch (e) {
+    $('#enrollNotice').innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = '提取特征并入库';
+  }
+};
+
+// Gallery
+async function loadGallery() {
+  const q = encodeURIComponent($('#galQuery').value.trim());
+  const src = encodeURIComponent($('#galSource').value);
+  const r = await fetch(`/api/gallery?q=${q}&source=${src}&limit=60`);
+  const d = await r.json();
+  $('#galCount').textContent = `匹配 ${d.total_matched.toLocaleString()} 条（显示前 ${d.items.length} 条）`;
+  $('#galBody').innerHTML = d.items.map(it => `
+    <tr>
+      <td><b>${esc(it.name_zh || '-')}</b></td>
+      <td>${esc(it.name_en || '-')}</td>
+      <td><span class="badge badge-cat">${esc(it.category_label)}</span></td>
+      <td class="muted">${esc(it.source)}</td>
+      <td class="mono muted">${esc(it.qid)}</td>
+      <td><button class="btn-link" onclick="delEntry(${it.index})">删除</button></td>
+    </tr>`).join('');
+}
+window.delEntry = async (idx) => {
+  if (!confirm('确认从底库删除这条模板？')) return;
+  const r = await fetch(`/api/gallery/${idx}`, { method: 'DELETE' });
+  if (r.ok) { loadGallery(); refreshStats(); }
+};
+$('#galSearchBtn').onclick = loadGallery;
+$('#galQuery').onkeydown = e => { if (e.key === 'Enter') loadGallery(); };
+
+refreshStats();
+</script>
+</body>
+</html>
