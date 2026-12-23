@@ -9,7 +9,7 @@
 - **纯 Rust 推理管道**：`YuNet` ONNX 3 尺度解码 + NMS + 5 点 Umeyama 相似变换对齐 + 双线性重采样，零 OpenCV C++ 依赖。
 - **原生高并发**：内置有界 `SessionPool`（`--workers` / `NUM_WORKERS`），多路 `det` / `rec` 会话池流水线并行，搭配 `tokio` + `spawn_blocking` + `rayon` 无锁并行余弦检索（`8` 路展开 + `O(N)` Top-K 选择）。
 - **API + Web + CLI 一体化**：
-  - 生产级 JSON API：`GET /healthz`、`POST /api/v1/check`（支持 `mask_identity: true` 脱敏模式，直接返回 `decision: block | review | allow`）。
+  - 生产级高并发 API：`GET /healthz`、`POST /api/v1/check`（原生支持**原始二进制 `image/*` / `application/octet-stream`**、`multipart/form-data` 和 JSON `image_base64`，支持 `mask_identity=true` 脱敏模式，直接返回 `decision: block | review | allow`）。
   - 控制台工作台：左右分栏操作台、**支持剪贴板直接粘贴图片（`Cmd/Ctrl + V`）**、拖动阈值滑块**前端即时重算**（无需重复上传）、检测到的人脸缩略图一键录入底库队列。
   - CLI 子命令：`serve`、`check`、`enroll`、`stats`、`bench`。
 - **双模识别支持**（环境变量一键切换，自动识别 `128` / `512` 维）：
@@ -37,8 +37,12 @@
 | CLI `bench` · `1w` | 60 | `78.1` | `92.38 ms` | `185.41 ms` | `187.09 ms` | `1185.9 MB` |
 | **CLI `bench` · `2w`（默认推荐）** | 120 | **`114.1`** | **`65.03 ms`** | `159.45 ms` | `286.91 ms` | `1468.7 MB` |
 | CLI `bench` · `4w`（单卡流竞争） | 120 | `69.3` | `47.87 ms` | `139.46 ms` | `1672.01 ms` | `1833.3 MB` |
-| **HTTP `POST /api/v1/check` · `2w` 实网** | 60 | **`107.3`** | **`62.06 ms`** | **`123.48 ms`** | **`124.39 ms`** | `1425.5 MB` |
+| **HTTP `POST /api/v1/check` · `2w`（`image/jpeg` 原始二进制）** | 100 | `109.1` | `71.04 ms` | `108.58 ms` | `152.46 ms` | `1425.5 MB` |
+| **HTTP `POST /api/v1/check` · `2w`（`multipart/form-data`）** | 100 | **`118.3`** | **`63.88 ms`** | `111.61 ms` | **`118.70 ms`** | `1425.5 MB` |
+| HTTP `POST /api/v1/check` · `2w`（JSON `base64`） | 100 | `116.6` | `67.63 ms` | **`92.86 ms`** | `128.79 ms` | `1425.5 MB` |
 
+> 带宽/序列化对比（同一张 `303.1 KB` JPEG）：原始二进制 `303.1 KB`、multipart `303.2 KB`、JSON base64 **`404.2 KB`（+33.3% 体积膨胀）**。内网吞吐接近（瓶颈在 GPU 推理），但公网带宽与 CPU 编解码开销推荐优先使用原始二进制或 `multipart/form-data`。
+>
 > 单卡 GPU 推荐 `NUM_WORKERS=2`（吞吐最高且尾延迟稳定）；多卡或大核 CPU 部署可根据显存/核数调大。
 
 ## 快速开始
@@ -82,7 +86,7 @@ cargo run --release -- serve --port 8080 --workers 2
 | 端点 | 方法 | 说明 |
 | :--- | :---: | :--- |
 | `/healthz` | `GET` | 健康检查（返回 `status`、`workers`、`templates`、`model`、`provider`） |
-| `/api/v1/check` | `POST` | 生产级 JSON 检测接口（`image_base64`，支持 `mask_identity` 脱敏） |
+| `/api/v1/check` | `POST` | 高并发检测接口（支持 `image/*` / `application/octet-stream` 原始字节、`multipart/form-data` 及 JSON `image_base64`，支持 `mask_identity` 脱敏） |
 | `/api/detect` | `POST` | Multipart 图片/视频上传检测（返回标注图与缩略图，供控制台使用） |
 | `/api/enroll` | `POST` | Multipart 动态录入人脸模板（免重训） |
 | `/api/gallery` | `GET` | 查询/搜索底库条目 |
@@ -91,6 +95,23 @@ cargo run --release -- serve --port 8080 --workers 2
 
 ### 调用示例：`POST /api/v1/check`
 
+**方式 1：原始二进制字节（推荐，零 base64 编码开销、省 33% 流量）**
+```bash
+curl -s -X POST "http://127.0.0.1:8080/api/v1/check?threshold_pct=90&review_pct=63&gap_min=0.05&top_k=5&mask_identity=true" \
+  -H "Content-Type: image/jpeg" \
+  --data-binary @test.jpg
+```
+（也支持 `Content-Type: application/octet-stream`。）
+
+**方式 2：`multipart/form-data`**
+```bash
+curl -s -X POST "http://127.0.0.1:8080/api/v1/check" \
+  -F "file=@test.jpg" \
+  -F "threshold_pct=90" \
+  -F "mask_identity=true"
+```
+
+**方式 3：JSON `image_base64`（兼容旧调用方）**
 ```bash
 IMG_B64=$(base64 < test.jpg | tr -d '\n')
 curl -s http://127.0.0.1:8080/api/v1/check \

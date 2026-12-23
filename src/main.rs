@@ -2,9 +2,8 @@ mod yunet;
 
 use anyhow::{bail, Context, Result};
 use axum::{
-    body::Bytes,
     extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::{Html, IntoResponse, Json},
     routing::{delete, get, post},
     Router,
@@ -748,6 +747,20 @@ async fn handle_stats(State(state): State<Arc<AppState>>) -> Json<serde_json::Va
 }
 
 #[derive(Deserialize)]
+struct V1CheckQuery {
+    #[serde(default = "def_hit_pct")]
+    threshold_pct: f32,
+    #[serde(default = "def_rev_pct")]
+    review_pct: f32,
+    #[serde(default = "def_gap")]
+    gap_min: f32,
+    #[serde(default = "def_topk")]
+    top_k: usize,
+    #[serde(default)]
+    mask_identity: bool,
+}
+
+#[derive(Deserialize)]
 struct V1CheckJson {
     image_base64: String,
     #[serde(default = "def_hit_pct")]
@@ -766,36 +779,88 @@ fn def_rev_pct() -> f32 { 63.0 }
 fn def_gap() -> f32 { 0.05 }
 fn def_topk() -> usize { 5 }
 
-/// Production JSON API endpoint: accepts `application/json` with `image_base64`
-/// (use `/api/detect` for multipart image/video uploads).
+/// Production high-concurrency API endpoint.
+/// Supports three Content-Types:
+/// 1. `image/*` or `application/octet-stream` (recommended, zero base64 overhead; params via query string)
+/// 2. `multipart/form-data` (field `file`, optional params as form fields or query string)
+/// 3. `application/json` (field `image_base64`, for legacy callers)
 /// Returns `decision`: "block" | "review" | "allow", confidence %, category, gap, and latency_ms.
-async fn handle_v1_check(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> impl IntoResponse {
-    let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !ct.contains("application/json") {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, Json(serde_json::json!({"detail": "请使用 Content-Type: application/json 并传 image_base64（图片/视频上传请用 /api/detect）"}))).into_response();
-    }
-    let req: V1CheckJson = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": format!("JSON 解析失败: {e}")}))).into_response(),
-    };
-    let b64_str = req.image_base64.split(',').last().unwrap_or(&req.image_base64).trim();
-    let img_bytes = match B64.decode(b64_str) {
-        Ok(b) => b,
-        Err(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "image_base64 解码失败"}))).into_response(),
-    };
-    let img = match image::load_from_memory(&img_bytes) {
-        Ok(i) => i.to_rgb8(),
-        Err(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "无法解析图片"}))).into_response(),
-    };
-    let th = confidence_to_cos(req.threshold_pct, state.is_sface);
-    let rev = confidence_to_cos(req.review_pct, state.is_sface);
+async fn handle_v1_check(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<V1CheckQuery>,
+    req: axum::extract::Request,
+) -> impl IntoResponse {
+    let ct = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let (img_bytes, threshold_pct, review_pct, gap_min, top_k, mask_identity): (Vec<u8>, f32, f32, f32, usize, bool) =
+        if ct.starts_with("image/") || ct.contains("application/octet-stream") {
+            match axum::body::to_bytes(req.into_body(), 64 * 1024 * 1024).await {
+                Ok(b) if !b.is_empty() => (b.to_vec(), q.threshold_pct, q.review_pct, q.gap_min, q.top_k, q.mask_identity),
+                Ok(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "请求体为空"}))).into_response(),
+                Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"detail": format!("读取请求体失败: {e}")}))).into_response(),
+            }
+        } else if ct.starts_with("multipart/form-data") {
+            let mut mp = match <Multipart as axum::extract::FromRequest<Arc<AppState>>>::from_request(req, &state).await {
+                Ok(m) => m,
+                Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": format!("multipart 解析失败: {e}")}))).into_response(),
+            };
+            let mut bytes = Vec::new();
+            let (mut hp, mut rp, mut gm, mut tk, mut mi) = (q.threshold_pct, q.review_pct, q.gap_min, q.top_k, q.mask_identity);
+            while let Ok(Some(field)) = mp.next_field().await {
+                match field.name().unwrap_or("") {
+                    "file" | "image" => { if let Ok(b) = field.bytes().await { bytes = b.to_vec(); } }
+                    "threshold_pct" => { if let Ok(s) = field.text().await { hp = s.parse().unwrap_or(hp); } }
+                    "review_pct" => { if let Ok(s) = field.text().await { rp = s.parse().unwrap_or(rp); } }
+                    "gap_min" => { if let Ok(s) = field.text().await { gm = s.parse().unwrap_or(gm); } }
+                    "top_k" => { if let Ok(s) = field.text().await { tk = s.parse().unwrap_or(tk); } }
+                    "mask_identity" => { if let Ok(s) = field.text().await { mi = s == "true" || s == "1"; } }
+                    _ => {}
+                }
+            }
+            if bytes.is_empty() {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "multipart 缺少 file 字段"}))).into_response();
+            }
+            (bytes, hp, rp, gm, tk, mi)
+        } else if ct.contains("application/json") {
+            let body = match axum::body::to_bytes(req.into_body(), 64 * 1024 * 1024).await {
+                Ok(b) => b,
+                Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"detail": format!("读取请求体失败: {e}")}))).into_response(),
+            };
+            let parsed: V1CheckJson = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": format!("JSON 解析失败: {e}")}))).into_response(),
+            };
+            let b64_str = parsed.image_base64.split(',').last().unwrap_or(&parsed.image_base64).trim();
+            let decoded = match B64.decode(b64_str) {
+                Ok(b) => b,
+                Err(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "image_base64 解码失败"}))).into_response(),
+            };
+            (decoded, parsed.threshold_pct, parsed.review_pct, parsed.gap_min, parsed.top_k, parsed.mask_identity)
+        } else {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(serde_json::json!({"detail": "支持 Content-Type: image/*、application/octet-stream、multipart/form-data 或 application/json"})),
+            ).into_response();
+        };
+
+    let th = confidence_to_cos(threshold_pct, state.is_sface);
+    let rev = confidence_to_cos(review_pct, state.is_sface);
     let sc = state.clone();
     let res = tokio::task::spawn_blocking(move || {
-        recognize_rgb(&sc, &img, th, rev, req.gap_min, req.top_k, false, false, req.mask_identity)
+        let img = image::load_from_memory(&img_bytes)
+            .map_err(|_| anyhow::anyhow!("无法解析图片"))?
+            .to_rgb8();
+        recognize_rgb(&sc, &img, th, rev, gap_min, top_k, false, false, mask_identity)
     })
     .await;
     match res {
         Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) if e.to_string() == "无法解析图片" => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": e.to_string()}))).into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"detail": e.to_string()}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"detail": e.to_string()}))).into_response(),
     }
