@@ -9,6 +9,7 @@ FROM debian:bookworm-slim
 
 ARG TARGETARCH
 ARG ORT_VERSION=1.22.0
+ARG INCLUDE_MODELS=false
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -29,7 +30,11 @@ WORKDIR /app
 COPY --from=builder /build/target/release/face-guard-rs /usr/local/bin/face-guard-rs
 COPY static ./static
 COPY scripts ./scripts
-RUN mkdir -p /app/models /app/data
+COPY LICENSE NOTICE ./
+RUN mkdir -p /app/models /app/data && \
+    if [ "${INCLUDE_MODELS}" = "true" ]; then \
+        bash /app/scripts/download_models.sh /app/models --with-sface; \
+    fi
 
 # Ships CPU libonnxruntime.so (v1.22.0). For CUDA GPU inference, mount a CUDA
 # libonnxruntime.so build and override ORT_DYLIB_PATH.

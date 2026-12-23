@@ -75,19 +75,21 @@ jobs:
           files: dist/*.tar.gz
 
   docker-build:
-    name: Docker (${{ matrix.platform }})
+    name: Docker ${{ matrix.variant }} (${{ matrix.platform }})
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        variant: [slim, full]
+        arch: [amd64, arm64]
         include:
-          - os: ubuntu-latest
+          - arch: amd64
+            os: ubuntu-latest
             platform: linux/amd64
-            arch: amd64
-          - os: ubuntu-24.04-arm
+          - arch: arm64
+            os: ubuntu-24.04-arm
             platform: linux/arm64
-            arch: arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -112,9 +114,12 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          build-args: |
+            INCLUDE_MODELS=${{ matrix.variant == 'full' && 'true' || 'false' }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.variant=${{ matrix.variant }}
           outputs: type=image,name=${{ steps.img.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
@@ -128,13 +133,13 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@v4
         with:
-          name: digests-${{ matrix.arch }}
+          name: digests-${{ matrix.variant }}-${{ matrix.arch }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
 
   docker-merge:
-    name: Docker Manifest (multi-arch)
+    name: Docker Manifest (multi-arch slim & full)
     needs: docker-build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -146,11 +151,18 @@ jobs:
         id: img
         run: echo "name=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-      - name: Download digests
+      - name: Download slim digests
         uses: actions/download-artifact@v4
         with:
-          path: /tmp/digests
-          pattern: digests-*
+          path: /tmp/digests-slim
+          pattern: digests-slim-*
+          merge-multiple: true
+
+      - name: Download full digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests-full
+          pattern: digests-full-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
@@ -163,8 +175,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create and push multi-arch manifest
-        working-directory: /tmp/digests
+      - name: Create and push GHCR multi-arch manifests (slim & full)
         run: |
           IMAGE="${{ steps.img.outputs.name }}"
           TAG="${{ github.ref_name }}"
@@ -173,8 +184,14 @@ jobs:
             -t "${IMAGE}:${TAG}" \
             -t "${IMAGE}:${VER}" \
             -t "${IMAGE}:latest" \
-            $(printf "${IMAGE}@sha256:%s " *)
-          docker buildx imagetools inspect "${IMAGE}:${TAG}"
+            $(printf "${IMAGE}@sha256:%s " $(ls /tmp/digests-slim))
+          docker buildx imagetools create \
+            -t "${IMAGE}:${TAG}-full" \
+            -t "${IMAGE}:${VER}-full" \
+            -t "${IMAGE}:full" \
+            $(printf "${IMAGE}@sha256:%s " $(ls /tmp/digests-full))
+          docker buildx imagetools inspect "${IMAGE}:latest"
+          docker buildx imagetools inspect "${IMAGE}:full"
 
       - name: Log in to Docker Hub (if configured)
         if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
@@ -183,9 +200,8 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Mirror multi-arch manifest to Docker Hub (if configured)
+      - name: Mirror multi-arch manifests to Docker Hub (slim & full)
         if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
-        working-directory: /tmp/digests
         run: |
           SRC="${{ steps.img.outputs.name }}"
           DST="docker.io/$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')/face-guard"
@@ -195,5 +211,11 @@ jobs:
             -t "${DST}:${TAG}" \
             -t "${DST}:${VER}" \
             -t "${DST}:latest" \
-            $(printf "${SRC}@sha256:%s " *)
-          docker buildx imagetools inspect "${DST}:${TAG}"
+            $(printf "${SRC}@sha256:%s " $(ls /tmp/digests-slim))
+          docker buildx imagetools create \
+            -t "${DST}:${TAG}-full" \
+            -t "${DST}:${VER}-full" \
+            -t "${DST}:full" \
+            $(printf "${SRC}@sha256:%s " $(ls /tmp/digests-full))
+          docker buildx imagetools inspect "${DST}:latest"
+          docker buildx imagetools inspect "${DST}:full"

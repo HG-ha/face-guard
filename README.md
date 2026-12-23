@@ -50,11 +50,31 @@
 ### 方式一：Docker 镜像（推荐）
 
 每次推送 `v*` 标签后，GitHub Actions 会自动发布多架构（`linux/amd64`、`linux/arm64`）镜像到：
-- **GHCR**：`ghcr.io/hg-ha/face-guard:latest`
-- **Docker Hub**：`<你的用户名>/face-guard:latest`（仓库配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后自动同步）
+- **GHCR**：`ghcr.io/hg-ha/face-guard`
+- **Docker Hub**：`<你的用户名>/face-guard`（仓库配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后自动同步）
 
-> **镜像说明**：内置二进制、前端控制台、`scripts/download_models.sh`、`ffmpeg` 与 **CPU 版 `libonnxruntime.so v1.22.0`**；**不含任何 `.onnx` 模型权重和底库文件**，首次启动前需先下载模型并挂载到 `/app/models`。
+提供两个版本：
+| 标签 | 内容说明 | 适用场景 |
+| :--- | :--- | :--- |
+| **`:full`**（如 `:v0.2.4-full`） | 内置 **`YuNet` + `AuraFace-v1` + `SFace`** 三个商用友好模型（不含底库），**一条命令开箱即用** | 快速部署、离线/内网一键启动 |
+| **`:latest`**（如 `:v0.2.4`） | 轻量镜像，**不含任何 `.onnx` 模型权重和底库文件**，需自行挂载 `/app/models` | 体积敏感、自定义模型版本 |
 
+**开箱即用（`:full`，无需下载模型）：**
+```bash
+# 默认启动 YuNet + AuraFace-v1；/app/data 为空时以空底库启动，支持网页/API 动态录入
+docker run -d --name face-guard -p 8080:8080 \
+  -v "$(pwd)/data:/app/data" \
+  -e NUM_WORKERS=2 \
+  ghcr.io/hg-ha/face-guard:full
+
+# 纯 CPU 服务器推荐直接切到内置的 SFace（单脸 4.87 ms）：
+docker run -d --name face-guard -p 8080:8080 \
+  -v "$(pwd)/data:/app/data" \
+  -e REC_ONNX=/app/models/face_recognition_sface_2021dec.onnx \
+  ghcr.io/hg-ha/face-guard:full
+```
+
+**轻量镜像（`:latest`，不含模型）：**
 ```bash
 # 1. 下载商用友好模型到宿主机 ./models（无需提前 clone 仓库，直接复用镜像内脚本）
 docker run --rm -v "$(pwd)/models:/app/models" --entrypoint bash \
@@ -62,7 +82,6 @@ docker run --rm -v "$(pwd)/models:/app/models" --entrypoint bash \
 # 如需纯 CPU 轻量模型 SFace，把末尾参数加上 --with-sface
 
 # 2. 启动容器（挂载模型与向量底库目录）
-# 默认启动模型：YuNet（检测）+ AuraFace-v1（512 维识别）；/app/data 为空时以空底库启动，支持网页/API 动态录入
 docker run -d --name face-guard -p 8080:8080 \
   -v "$(pwd)/models:/app/models" \
   -v "$(pwd)/data:/app/data" \
@@ -70,8 +89,8 @@ docker run -d --name face-guard -p 8080:8080 \
   ghcr.io/hg-ha/face-guard:latest
 ```
 
-> - **纯 CPU 服务器**：`AuraFace-v1` 在 CPU 上单脸约 `64 ms`，建议下载 `--with-sface` 后加 `-e REC_ONNX=/app/models/face_recognition_sface_2021dec.onnx` 切换到 **`SFace`**（CPU 单脸 `4.87 ms`，自动识别 `sface` 预处理模式）。
-> - **NVIDIA GPU 服务器**：镜像默认内置 CPU 版 `libonnxruntime.so`；如需 CUDA 加速，请挂载宿主机 CUDA 版 `libonnxruntime.so` 并通过 `-e ORT_DYLIB_PATH=/path/to/libonnxruntime.so` 覆盖。
+> - 两个镜像均内置 `ffmpeg` 与 **CPU 版 `libonnxruntime.so v1.22.0`**（以及 `LICENSE` / `NOTICE`）。
+> - **NVIDIA GPU 服务器**：挂载宿主机 CUDA 版 `libonnxruntime.so` 并通过 `-e ORT_DYLIB_PATH=/path/to/libonnxruntime.so` 覆盖。
 
 ### 方式二：下载预编译 Release
 
@@ -309,8 +328,8 @@ face-guard-rs bench --input photo.jpg --workers 2 -c 8 -n 120
 
 ## 模型与合规说明
 
-- **本仓库不打包任何预训练模型权重、数据集、人脸原图或生物特征向量库**（`AuraFace-v1` 单文件 249 MB 亦超过 GitHub 100 MB 限制）。
-- 请通过 `scripts/download_models.sh` 从官方上游下载：
+- **本 Git 仓库及 `:latest` 轻量镜像不打包任何预训练模型权重、数据集、人脸原图或生物特征向量库**（`AuraFace-v1` 单文件 249 MB 亦超过 GitHub 100 MB 限制）。
+- **`:full` Docker 镜像**仅在构建期从官方上游拉取并内置以下 3 个商用友好模型（含 `LICENSE` 与 `NOTICE`，**仍不含任何底库/人脸原图**）：
   - `YuNet`（`MIT`）— OpenCV Zoo
   - `fal/AuraFace-v1`（`Apache-2.0`）— Hugging Face
   - `SFace`（`Apache-2.0`，可选）— OpenCV Zoo
