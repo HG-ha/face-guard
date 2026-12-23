@@ -47,7 +47,26 @@
 
 ## 快速开始
 
-### 方式一：下载预编译 Release
+### 方式一：Docker 镜像（推荐，开箱即用）
+
+每次推送 `v*` 标签后，GitHub Actions 会自动发布多架构（`linux/amd64`、`linux/arm64`）镜像到 GHCR：
+`ghcr.io/hg-ha/face-guard:latest`（内置 `libonnxruntime.so v1.22.0` 与 `ffmpeg`，不含模型与底库）。
+
+```bash
+# 1. 下载商用友好模型到宿主机目录
+bash scripts/download_models.sh ./models
+
+# 2. 启动容器（挂载模型与向量底库目录）
+docker run -d --name face-guard -p 8080:8080 \
+  -v "$(pwd)/models:/app/models" \
+  -v "$(pwd)/data:/app/data" \
+  -e NUM_WORKERS=2 \
+  ghcr.io/hg-ha/face-guard:latest
+```
+
+> 默认镜像内置 CPU 版 `libonnxruntime.so`；如需 CUDA GPU 推理，请挂载宿主机 CUDA 版 `libonnxruntime.so` 并通过 `-e ORT_DYLIB_PATH=/path/to/libonnxruntime.so` 覆盖。
+
+### 方式二：下载预编译 Release
 
 推送 `v*` 标签后，GitHub Actions 会自动在 **Releases** 页面生成以下预编译包：
 - `face-guard-rs-linux-x86_64-*.tar.gz`
@@ -66,7 +85,7 @@ export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
 ./face-guard-rs serve --port 8080 --workers 2
 ```
 
-### 方式二：源码编译
+### 方式三：源码编译
 
 ```bash
 bash scripts/download_models.sh ./models
