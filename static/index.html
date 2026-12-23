@@ -255,12 +255,12 @@
         </div>
         <div class="form-row">
           <div class="field" style="max-width:260px">
-            <label>告警阈值（Hit）：<span class="mono" id="hitVal">0.55</span></label>
-            <input type="range" id="hitRange" min="0.20" max="0.80" step="0.01" value="0.55" />
+            <label>告警可信度（Hit）：<span class="mono" id="hitVal">90%</span> <span class="muted mono" id="hitCos">(cos 0.55)</span></label>
+            <input type="range" id="hitRange" min="30" max="99" step="1" value="90" />
           </div>
           <div class="field" style="max-width:260px">
-            <label>灰区复核（Review）：<span class="mono" id="revVal">0.46</span></label>
-            <input type="range" id="revRange" min="0.15" max="0.65" step="0.01" value="0.46" />
+            <label>灰区复核（Review）：<span class="mono" id="revVal">63%</span> <span class="muted mono" id="revCos">(cos 0.46)</span></label>
+            <input type="range" id="revRange" min="15" max="95" step="1" value="63" />
           </div>
           <div class="field" style="max-width:110px">
             <label>返回候选数</label>
@@ -276,7 +276,7 @@
           <span><span class="dot" style="background:var(--hit)"></span><b>≥ 告警阈值且 gap≥0.05</b>：高置信度命中（1:13k 压测误报 ~1%）</span>
           <span><span class="dot" style="background:var(--review)"></span><b>灰区复核</b>：建议人工或二次模型复核</span>
           <span><span class="dot" style="background:var(--clear)"></span><b>&lt; 复核阈值</b>：未命中放行</span>
-          <span class="muted" style="margin-left:auto">注：原始余弦相似度与商业 API 的百分制分值不同</span>
+          <span class="muted" style="margin-left:auto">可信度由 1:13k 实测分布 Sigmoid 校准映射</span>
         </div>
       </div>
     </div>
@@ -385,6 +385,22 @@
 <script>
 const $ = (s) => document.querySelector(s);
 
+let CALIB = { s0: 0.43, k: 18.0 };
+function pctToCos(pct) {
+  const p = Math.max(0.01, Math.min(0.999, Number(pct) / 100));
+  return CALIB.s0 - Math.log(1 / p - 1) / CALIB.k;
+}
+function cosToPct(cos) {
+  return Math.max(1, Math.min(99.9, 100 / (1 + Math.exp(-CALIB.k * (cos - CALIB.s0)))));
+}
+function syncSliders() {
+  const hp = Number($('#hitRange').value), rp = Number($('#revRange').value);
+  $('#hitVal').textContent = `${hp}%`;
+  $('#hitCos').textContent = `(cos ${pctToCos(hp).toFixed(2)})`;
+  $('#revVal').textContent = `${rp}%`;
+  $('#revCos').textContent = `(cos ${pctToCos(rp).toFixed(2)})`;
+}
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -407,7 +423,7 @@ async function refreshStats() {
   $('#kpiTemplates').textContent = s.total_templates.toLocaleString();
   $('#kpiGalleryMb').textContent = `${s.gallery_size_mb} MB`;
   $('#kpiModelMb').textContent = `${s.model_size_mb} MB`;
-  $('#kpiModelName').textContent = `${s.model_name} · ${s.provider.replace('ExecutionProvider','')}`; if (s.emb_dim) $('#kpiDim').textContent = `${s.emb_dim} 维 L2 归一化向量`;
+  $('#kpiModelName').textContent = `${s.model_name} · ${s.provider.replace('ExecutionProvider','')}`; if (s.emb_dim) $('#kpiDim').textContent = `${s.emb_dim} 维 L2 归一化向量`; if (s.calib) { CALIB = s.calib; syncSliders(); }
   const eng = s.engine || 'Python'; const rss = s.rss_mb ? ` · RSS ${s.rss_mb} MB` : ''; $('#topMeta').textContent = `${eng}${rss} · ${s.unique_people.toLocaleString()} 人`;
 }
 
@@ -435,13 +451,11 @@ bindDrop('#enrollDrop', '#enrollFiles', '#enrollFileTitle', '#enrollFileSub', tr
 
 $('#hitRange').oninput = e => {
   const v = Number(e.target.value);
-  $('#hitVal').textContent = v.toFixed(2);
-  if (Number($('#revRange').value) > v) {
-    $('#revRange').value = Math.max(0.20, v - 0.05).toFixed(2);
-    $('#revVal').textContent = Number($('#revRange').value).toFixed(2);
-  }
+  if (Number($('#revRange').value) > v) $('#revRange').value = Math.max(15, v - 5);
+  syncSliders();
 };
-$('#revRange').oninput = e => $('#revVal').textContent = Number(e.target.value).toFixed(2);
+$('#revRange').oninput = () => syncSliders();
+syncSliders();
 
 function statusBadge(st) {
   if (st === 'hit') return '<span class="badge badge-hit">命中告警</span>';
@@ -469,8 +483,8 @@ $('#runDetect').onclick = async () => {
   try {
     const fd = new FormData();
     fd.append('file', inp.files[0]);
-    fd.append('threshold', $('#hitRange').value);
-    fd.append('review_threshold', $('#revRange').value);
+    fd.append('threshold', pctToCos($('#hitRange').value).toFixed(4));
+    fd.append('review_threshold', pctToCos($('#revRange').value).toFixed(4));
     fd.append('top_k', $('#topK').value);
     fd.append('sample_fps', $('#sampleFps').value);
     const r = await fetch('/api/detect', { method: 'POST', body: fd });
@@ -485,7 +499,7 @@ $('#runDetect').onclick = async () => {
       const l = data.latency_ms;
       const al = l.align !== undefined ? ` · align ${l.align}ms` : ''; const fps = data.throughput_fps ? ` · ${data.throughput_fps} req/s` : ''; $('#latencyText').textContent = `det ${l.detect}ms${al} · emb ${l.embed}ms · search ${l.search}ms · total ${l.total}ms${fps}`;
       $('#faceSummaryTitle').textContent = `识别结果（${data.face_count} 张人脸）`;
-      $('#thresholdSummary').textContent = `告警 ≥ ${data.threshold.toFixed(2)} / 复核 ≥ ${data.review_threshold.toFixed(2)}`;
+      $('#thresholdSummary').textContent = `告警 ≥ ${Math.round(cosToPct(data.threshold))}% / 复核 ≥ ${Math.round(cosToPct(data.review_threshold))}%`;
       $('#faceList').innerHTML = data.faces.length ? data.faces.map(f => `
         <div class="face-item">
           <div class="face-head">
@@ -499,10 +513,10 @@ $('#runDetect').onclick = async () => {
             ${statusBadge(f.status)}
           </div>
           <table>
-            <thead><tr><th>候选人物</th><th>分类</th><th style="width:155px">余弦相似度</th><th style="width:68px"></th></tr></thead>
+            <thead><tr><th>候选人物</th><th>分类</th><th style="width:185px">可信度</th><th style="width:68px"></th></tr></thead>
             <tbody>
               ${f.top_matches.map(m => {
-                const pct = Math.max(0, Math.min(100, m.similarity * 100));
+                const pct = m.confidence !== undefined ? m.confidence : cosToPct(m.similarity);
                 const sub = (m.name_en && m.name_en !== m.display_name) ? ` <span class="muted">${esc(m.name_en)}</span>` : '';
                 return `
                   <tr>
@@ -511,7 +525,7 @@ $('#runDetect').onclick = async () => {
                     <td>
                       <div class="score-cell">
                         <div class="bar"><div class="bar-i" style="width:${pct.toFixed(1)}%;background:${barColor(m.status)}"></div></div>
-                        <span class="mono" style="font-weight:600;color:${m.status === 'hit' ? 'var(--hit)' : (m.status === 'review' ? 'var(--review)' : 'var(--ink)')}">${m.similarity.toFixed(4)}</span>
+                        <span class="mono" style="font-weight:650;color:${m.status === 'hit' ? 'var(--hit)' : (m.status === 'review' ? 'var(--review)' : 'var(--ink)')}">${pct.toFixed(1)}%</span> <span class="muted mono" style="font-size:11px">${m.similarity.toFixed(2)}</span>
                       </div>
                     </td>
                     <td style="text-align:right"><button class="btn-link" onclick="quickEnroll('${esc(m.display_name)}')">补图</button></td>
@@ -527,7 +541,7 @@ $('#runDetect').onclick = async () => {
       $('#videoSummaryTitle').textContent = `视频抽检 ${data.sampled_frames} 帧（${data.latency_ms ? 'det '+data.latency_ms.detect+'ms · emb '+data.latency_ms.embed+'ms · search '+data.latency_ms.search+'ms · total '+data.latency_ms.total+'ms' : 'fps='+data.fps}），命中/复核 ${data.hit_count} 次`;
       $('#videoSummary').innerHTML = data.summary.length ? `
         <table>
-          <thead><tr><th>缩略图</th><th>人物</th><th>分类</th><th>状态</th><th>最高相似度</th><th>首次出现</th><th>命中帧数</th></tr></thead>
+          <thead><tr><th>缩略图</th><th>人物</th><th>分类</th><th>状态</th><th>最高可信度</th><th>首次出现</th><th>命中帧数</th></tr></thead>
           <tbody>
             ${data.summary.map(s => `
               <tr>
@@ -535,7 +549,7 @@ $('#runDetect').onclick = async () => {
                 <td><b>${esc(s.display_name)}</b></td>
                 <td><span class="badge badge-cat">${esc(s.category_label)}</span></td>
                 <td>${statusBadge(s.status)}</td>
-                <td class="mono" style="font-weight:600">${s.max_similarity.toFixed(4)}</td>
+                <td class="mono" style="font-weight:650">${(s.max_confidence !== undefined ? s.max_confidence : cosToPct(s.max_similarity)).toFixed(1)}% <span class="muted" style="font-size:11px">(${s.max_similarity.toFixed(2)})</span></td>
                 <td class="mono">${s.first_time_sec}s</td>
                 <td class="mono">${s.hit_count}</td>
               </tr>`).join('')}

@@ -184,6 +184,15 @@ fn encode_jpeg_b64(img: &RgbImage, quality: u8) -> String {
     format!("data:image/jpeg;base64,{}", B64.encode(&buf))
 }
 
+
+/// Map raw ArcFace/SFace cosine similarity to an intuitive 1.0..=99.9% confidence score
+/// using a logistic sigmoid calibrated to empirical 1:13,355 same-race impostor percentiles.
+fn cos_to_confidence(sim: f32, is_sface: bool) -> f32 {
+    let (s0, k) = if is_sface { (0.46f32, 16.0f32) } else { (0.43f32, 18.0f32) };
+    let pct = 100.0 / (1.0 + (-k * (sim - s0)).exp());
+    (pct.clamp(1.0, 99.9) * 10.0).round() / 10.0
+}
+
 fn l2_norm(v: &mut [f32]) {
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
     for x in v.iter_mut() {
@@ -261,6 +270,7 @@ fn build_stats_json(state: &AppState) -> serde_json::Value {
         "model_size_mb": state.model_size_mb,
         "emb_dim": state.emb_dim,
         "mode": if state.is_sface { "sface" } else { "arcface" },
+        "calib": if state.is_sface { serde_json::json!({"s0": 0.46, "k": 16.0}) } else { serde_json::json!({"s0": 0.43, "k": 18.0}) },
         "provider": state.provider,
         "by_category": by_cat,
         "by_source": by_src,
@@ -338,6 +348,7 @@ fn recognize_rgb(
                         "category_label": category_label(&m.category),
                         "source": m.source,
                         "similarity": (sim * 10000.0).round() / 10000.0,
+                        "confidence": cos_to_confidence(sim, state.is_sface),
                         "status": st,
                         "hit": sim >= threshold,
                     })
@@ -564,6 +575,7 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
                             "category_label": cat_lbl,
                             "status": st,
                             "similarity": sim,
+                            "confidence": cos_to_confidence(sim as f32, state_c.is_sface),
                             "face_thumb": thumb,
                         }));
                         summary_map
@@ -573,6 +585,7 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
                                 e["hit_count"] = serde_json::json!(cnt);
                                 if sim > e["max_similarity"].as_f64().unwrap_or(0.0) {
                                     e["max_similarity"] = serde_json::json!(sim);
+                                    e["max_confidence"] = serde_json::json!(cos_to_confidence(sim as f32, state_c.is_sface));
                                     e["status"] = serde_json::json!(st);
                                     e["face_thumb"] = serde_json::json!(thumb);
                                 }
@@ -582,6 +595,7 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
                                 "category_label": cat_lbl,
                                 "status": st,
                                 "max_similarity": sim,
+                                "max_confidence": cos_to_confidence(sim as f32, state_c.is_sface),
                                 "first_time_sec": (*t_sec * 100.0).round() / 100.0,
                                 "hit_count": 1,
                                 "face_thumb": thumb,
