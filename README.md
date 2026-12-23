@@ -149,9 +149,93 @@ curl -s http://127.0.0.1:8080/api/v1/check \
       }
     }
   ],
-  "latency_ms": { "detect": 2.32, "align": 0.1, "embed": 6.23, "search": 1.53, "total": 10.17 }
+  "latency_ms": { "detect": 2.32, "align": 0.1, "embed": 6.23, "search": 1.53, "total": 10.17 },
+  "throughput_fps": 98.3,
+  "rss_mb": 1425.5
 }
 ```
+
+#### 请求参数（Query / Form / JSON 同名）
+
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :---: | :---: | :--- |
+| `threshold_pct` | `f32` | `90.0` | 命中拦截（`hit` / `block`）可信度阈值（`1–99.9`） |
+| `review_pct` | `f32` | `63.0` | 灰区复核（`review`）可信度阈值（`1–99.9`） |
+| `gap_min` | `f32` | `0.05` | `Top1 - Top2` 余弦相似度最小差值门控，防大库同族群误报 |
+| `top_k` | `usize` | `5` | 每张人脸返回的候选数量 |
+| `mask_identity` | `bool` | `false` | `true` 时脱敏隐藏 `index`/`qid`/`name_zh`/`name_en`/`display_name`/`source` |
+
+#### 输出字段说明
+
+**顶层字段**：
+
+| 字段 | 类型 | 可能值 / 说明 |
+| :--- | :---: | :--- |
+| `decision` | `string` | **`block`**（至少一张脸为 `hit`）/ **`review`**（无 `hit` 但有 `review`）/ **`allow`**（全部 `clear` 或无人脸） |
+| `face_count` | `number` | 检测到的有效人脸数（`0` 时 `faces: []`、`decision: "allow"`） |
+| `faces` | `array` | 每张人脸的结果数组 |
+| `latency_ms` | `object` | `{ detect, align, embed, search, total }`，单位毫秒 |
+| `throughput_fps` | `number` | 按本次 `total` 折算的单流等效 FPS |
+| `engine` | `string` | 引擎与 Worker 数，如 `"Rust (axum + ort · 2w)"` |
+| `rss_mb` | `number` | 当前进程常驻内存（MB） |
+
+**`faces[]` 单脸字段**：
+
+| 字段 | 类型 | 可能值 / 说明 |
+| :--- | :---: | :--- |
+| `face_id` | `number` | 人脸序号，从 `1` 开始 |
+| `box` | `[f32; 4]` | `[x, y, w, h]` 原图像素坐标 |
+| `det_score` | `number` | `0–1`，`YuNet` 人脸检测置信度 |
+| `blur` | `number` | 清晰度分（拉普拉斯方差，越大越清晰；`enroll` 默认要求 `>= 12.0`） |
+| `margin_gap` | `number` | `Top1 - Top2` 原始余弦相似度差值 |
+| `status` | `string` | **`hit`**（`sim >= threshold && (候选仅1条 || gap >= gap_min)`）/ **`review`**（`sim >= review_threshold`）/ **`clear`** |
+| `hit` | `bool` | 是否命中告警（等价于 `status == "hit"`） |
+| `best` | `object \| null` | `top_matches[0]`（底库为空时为 `null`） |
+| `top_matches` | `array` | 按相似度降序排列的 `Top-K` 候选 |
+
+**`best` / `top_matches[]` 候选字段**：
+
+| 字段 | 类型 | 脱敏时保留 | 可能值 / 说明 |
+| :--- | :---: | :---: | :--- |
+| `category` | `string` | 是 | 人物类型编码（见下表） |
+| `category_label` | `string` | 是 | 人物类型中文标签（见下表） |
+| `similarity` | `number` | 是 | 原始余弦相似度（`[-1, 1]`，保留 4 位小数） |
+| `confidence` | `number` | 是 | Sigmoid 校准后的百分制可信度（`1.0–99.9`） |
+| `status` | `string` | 是 | `hit` / `review` / `clear`（仅按单条 `similarity` 判断，不含 `gap`） |
+| `hit` | `bool` | 是 | `similarity >= threshold` |
+| `index` | `number` | 否 | 底库模板索引（可用于 `DELETE /api/gallery/:idx`） |
+| `qid` | `string` | 否 | 人物唯一标识（如 Wikidata QID 或 `CUSTOM:xxxxxxxx`） |
+| `name_zh` | `string` | 否 | 中文名（可为空） |
+| `name_en` | `string` | 否 | 英文/副标题（与 `name_zh` 相同或为纯 QID 时为空） |
+| `display_name` | `string` | 否 | 展示名（优先 `name_zh` → `name_en` → `qid`） |
+| `source` | `string` | 否 | 底库来源标签（录入时写入，如 `web_enroll` 或自定义建库来源） |
+
+#### 内置 `category` 类型枚举
+
+底库本身支持任意自定义 `category` 字符串；内置映射关系如下（未在表中的值 `category_label` 返回 `未分类`）：
+
+| `category` | `category_label` | 说明 |
+| :--- | :--- | :--- |
+| `politician` | `政治人物` | 国际政要 |
+| `politician_cn` | `华语政要` | 华语地区政要 |
+| `celebrity` | `明星/公众人物` | 国际明星 / 艺人 / 公众人物 |
+| `celebrity_cn` | `华语明星` | 华语地区明星 / 艺人 |
+| `business_public` | `商业/科技领袖` | 国际商业 / 科技人物 |
+| `business_cn` | `华语企业家` | 华语地区商业 / 科技人物 |
+| `athlete` | `运动员` | 国际运动员 |
+| `athlete_cn` | `华语运动员` | 华语地区运动员 |
+| `copyright_vip` | `版权肖像` | 签约 / 受保护版权肖像（CLI `enroll` 默认值） |
+| `public_figure_lfw` / `wikidata_plus_lfw` | `公众人物` | 通用公众人物 |
+| `custom` | `自定义` | 自定义分类（Web/API `enroll` 默认值） |
+| *其他* | `未分类` | 任意自定义 `category` 未命中内置映射时 |
+
+#### HTTP 错误码
+
+错误响应统一为 `{"detail": "错误描述"}`：
+- `400`：图片无法解析、请求体为空、JSON/base64/multipart 解析失败
+- `413`：`/api/v1/check` 请求体超过 `64 MB`
+- `415`：不支持的 `Content-Type`
+- `500`：推理或内部错误
 
 ## CLI 命令
 
