@@ -1,27 +1,45 @@
 # face-guard
 
-高性能、零 Python 运行时的肖像合规检测服务（Rust + `axum` + `ort`），内置可视化识别测试与动态底库录入控制台。
+高性能、零 Python 运行时的肖像合规检测引擎（Rust + `axum` + `ort`），集 **原生高并发 HTTP API**、**可视化控制台** 与 **CLI 工具** 于单个二进制文件。
 
 适用于**平台内部内容安全 / AIGC 防护栏**场景：检测图片或视频中是否出现底库内受保护肖像（版权肖像、公众人物等），支持**免重训动态增删人物**。
 
 ## 特性
 
 - **纯 Rust 推理管道**：`YuNet` ONNX 3 尺度解码 + NMS + 5 点 Umeyama 相似变换对齐 + 双线性重采样，零 OpenCV C++ 依赖。
+- **原生高并发**：内置有界 `SessionPool`（`--workers` / `NUM_WORKERS`），多路 `det` / `rec` 会话池流水线并行，搭配 `tokio` + `spawn_blocking` + `rayon` 无锁并行余弦检索（`8` 路展开 + `O(N)` Top-K 选择）。
+- **API + Web + CLI 一体化**：
+  - 生产级 JSON API：`GET /healthz`、`POST /api/v1/check`（支持 `mask_identity: true` 脱敏模式，直接返回 `decision: block | review | allow`）。
+  - 控制台工作台：左右分栏操作台、**支持剪贴板直接粘贴图片（`Cmd/Ctrl + V`）**、拖动阈值滑块**前端即时重算**（无需重复上传）、检测到的人脸缩略图一键录入底库队列。
+  - CLI 子命令：`serve`、`check`、`enroll`、`stats`、`bench`。
 - **双模识别支持**（环境变量一键切换，自动识别 `128` / `512` 维）：
   - 默认：**`fal/AuraFace-v1`**（`Apache-2.0`，248.6 MB，512 维，LFW `99.52%`）——适合 GPU 服务器。
   - 可选：**`SFace`**（`Apache-2.0`，36.9 MB，128 维，LFW `99.22%`）——适合纯 CPU / 边缘设备。
-- **速度优化**：`fast_image_resize` 零拷贝缩放、`rayon` 多线程 + 8 路展开余弦检索、`O(N)` Top-K 选择。
-- **防误报门控**：
+- **百分制可信度 & 防误报门控**：
+  - 使用 Sigmoid 校准将原始余弦相似度映射为直观的 **`1–100%` 可信度**。
   - 视频自动过滤低置信度、过小、模糊、越界黑边裁切及极端侧脸。
   - 内置 `Top1 - Top2` 差值（`gap >= 0.05`）门控，显著压低 `1:10,000+` 大库同族群误报。
-- **免重训动态底库**：网页端上传图片/短视频即可即时提取向量入库，原子写入 `.bin` 与 `.json`（`10,000` 人 FP16 向量在 512 维下仅约 **10 MB**，128 维下仅 **2.5 MB**）。
+- **免重训动态底库**：通过 Web、API 或 CLI 上传图片/短视频即可即时提取向量入库，原子写入 `.bin` 与 `.json`（`10,000` 人 FP16 向量在 512 维下仅约 **10 MB**，128 维下仅 **2.5 MB**）。
 
 ## 实测性能（NVIDIA GB10 CUDA，`2000×1333` 图片，10,219 人 / 13,355 模板）
 
+### 单流延迟
+
 | 模型 | 体积 / 底库 | `detect` | `align` | `embed` | `search` | 端到端总计 | CPU 单脸识别 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`AuraFace-v1`**（默认） | 249 MB / 13 MB | `8.0 ms` | `0.12 ms` | `6.3 ms` | `1.5 ms` | **`15.9 ms`** | `64.2 ms` |
+| **`AuraFace-v1`**（默认） | 249 MB / 13 MB | `2.3–8.0 ms` | `0.10 ms` | `6.2 ms` | `1.5 ms` | **`10.2–15.9 ms`** | `64.2 ms` |
 | **`SFace`**（`REC_MODE=sface`） | 37 MB / 3.3 MB | `12.8 ms` | `0.12 ms` | `0.87 ms` | `0.48 ms` | **`14.3 ms`** | **`4.87 ms`** |
+
+### 并发吞吐压测（`AuraFace-v1`，`concurrency=8`）
+
+| 模式 / Worker 数 | 请求数 | **QPS** | P50 | P95 | P99 | RSS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| CLI `bench` · `1w` | 60 | `78.1` | `92.38 ms` | `185.41 ms` | `187.09 ms` | `1185.9 MB` |
+| **CLI `bench` · `2w`（默认推荐）** | 120 | **`114.1`** | **`65.03 ms`** | `159.45 ms` | `286.91 ms` | `1468.7 MB` |
+| CLI `bench` · `4w`（单卡流竞争） | 120 | `69.3` | `47.87 ms` | `139.46 ms` | `1672.01 ms` | `1833.3 MB` |
+| **HTTP `POST /api/v1/check` · `2w` 实网** | 60 | **`107.3`** | **`62.06 ms`** | **`123.48 ms`** | **`124.39 ms`** | `1425.5 MB` |
+
+> 单卡 GPU 推荐 `NUM_WORKERS=2`（吞吐最高且尾延迟稳定）；多卡或大核 CPU 部署可根据显存/核数调大。
 
 ## 快速开始
 
@@ -41,7 +59,7 @@ bash scripts/download_models.sh ./models
 
 # 指向你的 ONNX Runtime 动态库（GPU 推理请使用 CUDA 版 libonnxruntime.so）
 export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
-./face-guard-rs
+./face-guard-rs serve --port 8080 --workers 2
 ```
 
 ### 方式二：源码编译
@@ -49,21 +67,99 @@ export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
 ```bash
 bash scripts/download_models.sh ./models
 export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
-cargo run --release
+cargo run --release -- serve --port 8080 --workers 2
 ```
 
 浏览器打开 `http://127.0.0.1:8080`：
-- **识别测试**：上传图片或短视频，查看检测标注框、候选相似度、`gap` 差值与各阶段耗时。
-- **底库录入**：输入姓名与分类，上传 1~多张参考照（建议重点人物 3~5 张不同角度）或视频，立即生效。
+- **识别测试**：拖拽上传、点击选择或直接 **`Cmd/Ctrl + V` 粘贴截图**；拖动阈值与 `gap` 滑块即时重算告警状态；点击人脸缩略图「录入此脸」可快速加入底库队列。
+- **底库录入**：支持粘贴多张图片或批量上传参考照/视频，立即提取向量生效。
 - **底库管理**：搜索或删除条目。
 
 > 视频抽帧功能依赖系统安装 `ffmpeg`。
 
-### 环境变量
+## HTTP API
+
+| 端点 | 方法 | 说明 |
+| :--- | :---: | :--- |
+| `/healthz` | `GET` | 健康检查（返回 `status`、`workers`、`templates`、`model`、`provider`） |
+| `/api/v1/check` | `POST` | 生产级 JSON 检测接口（`image_base64`，支持 `mask_identity` 脱敏） |
+| `/api/detect` | `POST` | Multipart 图片/视频上传检测（返回标注图与缩略图，供控制台使用） |
+| `/api/enroll` | `POST` | Multipart 动态录入人脸模板（免重训） |
+| `/api/gallery` | `GET` | 查询/搜索底库条目 |
+| `/api/gallery/:idx` | `DELETE` | 按索引删除底库模板 |
+| `/api/stats` | `GET` | 运行时统计（模型、维度、底库分布、RSS） |
+
+### 调用示例：`POST /api/v1/check`
+
+```bash
+IMG_B64=$(base64 < test.jpg | tr -d '\n')
+curl -s http://127.0.0.1:8080/api/v1/check \
+  -H 'Content-Type: application/json' \
+  -d "{
+    \"image_base64\": \"${IMG_B64}\",
+    \"threshold_pct\": 90.0,
+    \"review_pct\": 63.0,
+    \"gap_min\": 0.05,
+    \"top_k\": 5,
+    \"mask_identity\": true
+  }"
+```
+
+返回示例（`mask_identity: true` 时自动隐藏姓名 / QID 等身份字段，仅保留风险判定、类别与置信度）：
+```json
+{
+  "decision": "allow",
+  "engine": "Rust (axum + ort · 2w)",
+  "face_count": 1,
+  "faces": [
+    {
+      "face_id": 1,
+      "status": "clear",
+      "margin_gap": 0.0017,
+      "det_score": 0.929,
+      "blur": 857.9,
+      "best": {
+        "category": "celebrity_cn",
+        "category_label": "华语明星",
+        "similarity": 0.4088,
+        "confidence": 40.6,
+        "status": "clear",
+        "hit": false
+      }
+    }
+  ],
+  "latency_ms": { "detect": 2.32, "align": 0.1, "embed": 6.23, "search": 1.53, "total": 10.17 }
+}
+```
+
+## CLI 命令
+
+所有全局配置项（`--port`、`--workers`、`--det-onnx`、`--rec-onnx`、`--rec-mode`、`--gallery-bin`、`--gallery-meta`）均支持环境变量或子命令前后传参：
+
+```bash
+# 1. 启动高并发服务（不带子命令默认也是 serve）
+face-guard-rs serve --port 8080 --workers 2
+
+# 2. 本地检测图片或视频（--mask-identity 脱敏，--json 机器可读输出）
+face-guard-rs check --input photo.jpg
+face-guard-rs check --input clip.mp4 --sample-fps 1.0 --mask-identity --json
+
+# 3. 命令行免重训录入
+face-guard-rs enroll --person "张三" --name-en "Zhang San" --category copyright_vip --files ref1.jpg ref2.jpg
+
+# 4. 查看模型与底库统计
+face-guard-rs stats
+
+# 5. 内置并发压测（输出 QPS / P50 / P95 / P99 / RSS）
+face-guard-rs bench --input photo.jpg --workers 2 -c 8 -n 120
+```
+
+## 环境变量
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `PORT` | `8080` | HTTP 监听端口 |
+| `NUM_WORKERS` | `2` | `SessionPool` 并行推理 Worker 数 |
 | `REC_MODE` | 自动按文件名推断 | `arcface`（RGB `[-1..1]`）或 `sface`（BGR `[0..255]`） |
 | `DET_ONNX` | `./models/face_detection_yunet_2023mar.onnx` | YuNet 模型路径 |
 | `REC_ONNX` | `./models/auraface_glintr100.onnx` | 识别模型路径 |
@@ -76,9 +172,9 @@ cargo run --release
 
 以 `AuraFace-v1` 在 **13,355 条模板**上的实测分布为参考（旧 `1:1` 阈值 `0.37` 的同族群误报率高达 `73.3%`，不可直接用于 `1:N`）：
 
-- **告警（Hit）**：`≥ 0.55` **且** `Top1 - Top2 gap ≥ 0.05`（压测误报率 **~1.0%**）
-- **灰区复核（Review）**：`0.46 ~ 0.55`
-- **放行（Clear）**：`< 0.46`
+- **拦截告警（`block` / Hit）**：可信度 **`≥ 90%`**（余弦 `≥ 0.55`）**且** `Top1 - Top2 gap ≥ 0.05`（压测误报率 **~1.0%**）
+- **灰区复核（`review`）**：可信度 **`63% ~ 90%`**（余弦 `0.46 ~ 0.55`）
+- **放行（`allow` / Clear）**：可信度 **`< 63%`**（余弦 `< 0.46`）
 
 ## 模型与合规说明
 
@@ -87,4 +183,4 @@ cargo run --release
   - `YuNet`（`MIT`）— OpenCV Zoo
   - `fal/AuraFace-v1`（`Apache-2.0`）— Hugging Face
   - `SFace`（`Apache-2.0`，可选）— OpenCV Zoo
-- 保留 `LICENSE`（MIT）和 `NOTICE`。生产环境处理真实人物人脸特征时，请遵循所在地区的隐私与个人信息保护法规（如 PIPL、GDPR 等），建议内部风控场景仅输出风险判定与类别并加密存储底库。
+- 保留 `LICENSE`（MIT）和 `NOTICE`。生产环境处理真实人物人脸特征时，请遵循所在地区的隐私与个人信息保护法规（如 PIPL、GDPR、BIPA 等），建议内部风控场景开启 `mask_identity: true` 仅输出风险判定与类别并加密存储底库。
