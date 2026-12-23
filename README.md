@@ -47,16 +47,22 @@
 
 ## 快速开始
 
-### 方式一：Docker 镜像（推荐，开箱即用）
+### 方式一：Docker 镜像（推荐）
 
-每次推送 `v*` 标签后，GitHub Actions 会自动发布多架构（`linux/amd64`、`linux/arm64`）镜像到 GHCR：
-`ghcr.io/hg-ha/face-guard:latest`（内置 `libonnxruntime.so v1.22.0` 与 `ffmpeg`，不含模型与底库）。
+每次推送 `v*` 标签后，GitHub Actions 会自动发布多架构（`linux/amd64`、`linux/arm64`）镜像到：
+- **GHCR**：`ghcr.io/hg-ha/face-guard:latest`
+- **Docker Hub**：`<你的用户名>/face-guard:latest`（仓库配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后自动同步）
+
+> **镜像说明**：内置二进制、前端控制台、`scripts/download_models.sh`、`ffmpeg` 与 **CPU 版 `libonnxruntime.so v1.22.0`**；**不含任何 `.onnx` 模型权重和底库文件**，首次启动前需先下载模型并挂载到 `/app/models`。
 
 ```bash
-# 1. 下载商用友好模型到宿主机目录
-bash scripts/download_models.sh ./models
+# 1. 下载商用友好模型到宿主机 ./models（无需提前 clone 仓库，直接复用镜像内脚本）
+docker run --rm -v "$(pwd)/models:/app/models" --entrypoint bash \
+  ghcr.io/hg-ha/face-guard:latest /app/scripts/download_models.sh /app/models
+# 如需纯 CPU 轻量模型 SFace，把末尾参数加上 --with-sface
 
 # 2. 启动容器（挂载模型与向量底库目录）
+# 默认启动模型：YuNet（检测）+ AuraFace-v1（512 维识别）；/app/data 为空时以空底库启动，支持网页/API 动态录入
 docker run -d --name face-guard -p 8080:8080 \
   -v "$(pwd)/models:/app/models" \
   -v "$(pwd)/data:/app/data" \
@@ -64,7 +70,8 @@ docker run -d --name face-guard -p 8080:8080 \
   ghcr.io/hg-ha/face-guard:latest
 ```
 
-> 默认镜像内置 CPU 版 `libonnxruntime.so`；如需 CUDA GPU 推理，请挂载宿主机 CUDA 版 `libonnxruntime.so` 并通过 `-e ORT_DYLIB_PATH=/path/to/libonnxruntime.so` 覆盖。
+> - **纯 CPU 服务器**：`AuraFace-v1` 在 CPU 上单脸约 `64 ms`，建议下载 `--with-sface` 后加 `-e REC_ONNX=/app/models/face_recognition_sface_2021dec.onnx` 切换到 **`SFace`**（CPU 单脸 `4.87 ms`，自动识别 `sface` 预处理模式）。
+> - **NVIDIA GPU 服务器**：镜像默认内置 CPU 版 `libonnxruntime.so`；如需 CUDA 加速，请挂载宿主机 CUDA 版 `libonnxruntime.so` 并通过 `-e ORT_DYLIB_PATH=/path/to/libonnxruntime.so` 覆盖。
 
 ### 方式二：下载预编译 Release
 
