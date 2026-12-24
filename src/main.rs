@@ -329,8 +329,12 @@ fn clean_subname(zh: &str, en: &str) -> String {
     String::new()
 }
 
+fn ip_calib_params() -> (f32, f32) {
+    (0.82f32, 30.0f32)
+}
+
 fn cos_to_ip_confidence(sim: f32) -> f32 {
-    let (s0, k) = (0.82f32, 30.0f32);
+    let (s0, k) = ip_calib_params();
     let pct = 100.0 / (1.0 + (-k * (sim - s0)).exp());
     (pct.clamp(1.0, 99.9) * 10.0).round() / 10.0
 }
@@ -385,12 +389,12 @@ fn round_f(v: f32, places: f32) -> f64 {
     ((v as f64) * places as f64).round() / places as f64
 }
 
-fn embed_aligned(state: &AppState, aligned: &RgbImage, use_flip: bool) -> Result<Vec<f32>> {
+fn build_face_tensor(aligned: &RgbImage, is_sface: bool) -> Array4<f32> {
     let mut x = Array4::<f32>::zeros((1, 3, 112, 112));
     let plane = 112usize * 112usize;
     let raw = aligned.as_raw();
     let xs = x.as_slice_mut().unwrap();
-    if state.is_sface {
+    if is_sface {
         for i in 0..plane {
             let si = i * 3;
             xs[i] = raw[si + 2] as f32;
@@ -406,29 +410,41 @@ fn embed_aligned(state: &AppState, aligned: &RgbImage, use_flip: bool) -> Result
             xs[2 * plane + i] = (raw[si + 2] as f32 - 127.5) * inv127;
         }
     }
-    let mut rec = state.rec_pool.checkout();
-    let out1 = rec.run(ort::inputs![state.rec_input.as_str() => TensorRef::from_array_view(([1usize, 3, 112, 112], x.as_slice().unwrap()))?])?;
-    let (_, raw1) = out1[state.rec_output.as_str()].try_extract_tensor::<f32>()?;
-    let mut e1 = raw1.to_vec();
-    drop(out1);
-    l2_norm(&mut e1);
+    x
+}
 
-    if use_flip {
-        let mut xf = Array4::<f32>::zeros((1, 3, 112, 112));
-        let xfs = xf.as_slice_mut().unwrap();
-        for c in 0..3 {
-            for y in 0..112 {
-                let row = c * plane + y * 112;
-                for xi in 0..112 {
-                    xfs[row + xi] = x.as_slice().unwrap()[row + (111 - xi)];
-                }
+fn flip_nchw_112(x: &Array4<f32>) -> Array4<f32> {
+    let plane = 112usize * 112usize;
+    let src = x.as_slice().unwrap();
+    let mut xf = Array4::<f32>::zeros((1, 3, 112, 112));
+    let xfs = xf.as_slice_mut().unwrap();
+    for c in 0..3 {
+        for y in 0..112 {
+            let row = c * plane + y * 112;
+            for xi in 0..112 {
+                xfs[row + xi] = src[row + (111 - xi)];
             }
         }
-        let out2 = rec.run(ort::inputs![state.rec_input.as_str() => TensorRef::from_array_view(([1usize, 3, 112, 112], xf.as_slice().unwrap()))?])?;
-        let (_, raw2) = out2[state.rec_output.as_str()].try_extract_tensor::<f32>()?;
-        let mut e2 = raw2.to_vec();
-        drop(out2);
-        l2_norm(&mut e2);
+    }
+    xf
+}
+
+fn run_rec_once(state: &AppState, rec: &mut Session, x: &Array4<f32>) -> Result<Vec<f32>> {
+    let out = rec.run(ort::inputs![state.rec_input.as_str() => TensorRef::from_array_view(([1usize, 3, 112, 112], x.as_slice().unwrap()))?])?;
+    let (_, raw) = out[state.rec_output.as_str()].try_extract_tensor::<f32>()?;
+    let mut e = raw.to_vec();
+    drop(out);
+    l2_norm(&mut e);
+    Ok(e)
+}
+
+fn embed_aligned(state: &AppState, aligned: &RgbImage, use_flip: bool) -> Result<Vec<f32>> {
+    let x = build_face_tensor(aligned, state.is_sface);
+    let mut rec = state.rec_pool.checkout();
+    let mut e1 = run_rec_once(state, &mut rec, &x)?;
+    if use_flip {
+        let xf = flip_nchw_112(&x);
+        let e2 = run_rec_once(state, &mut rec, &xf)?;
         for i in 0..e1.len() { e1[i] += e2[i]; }
         l2_norm(&mut e1);
     }
@@ -436,14 +452,24 @@ fn embed_aligned(state: &AppState, aligned: &RgbImage, use_flip: bool) -> Result
 }
 
 fn embed_ip(ip: &IpEngine, img: &RgbImage) -> Result<Vec<f32>> {
-    let resized = if img.dimensions() != (224, 224) {
-        image::imageops::resize(img, 224, 224, FilterType::Triangle)
+    let (w, h) = img.dimensions();
+    let resized_buf: Vec<u8>;
+    let raw: &[u8] = if (w, h) != (224, 224) {
+        let src_view = fast_image_resize::images::ImageRef::new(w, h, img.as_raw(), fast_image_resize::PixelType::U8x3)
+            .map_err(|e| anyhow::anyhow!("fir view: {e}"))?;
+        let mut dst_img = fast_image_resize::images::Image::new(224, 224, fast_image_resize::PixelType::U8x3);
+        let mut resizer = fast_image_resize::Resizer::new();
+        let opts = fast_image_resize::ResizeOptions::new()
+            .resize_alg(fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear));
+        resizer.resize(&src_view, &mut dst_img, &opts)
+            .map_err(|e| anyhow::anyhow!("fir resize: {e}"))?;
+        resized_buf = dst_img.into_vec();
+        &resized_buf
     } else {
-        img.clone()
+        img.as_raw()
     };
     let mut x = Array4::<f32>::zeros((1, 3, 224, 224));
     let plane = 224usize * 224usize;
-    let raw = resized.as_raw();
     let xs = x.as_slice_mut().unwrap();
     let inv127 = 1.0f32 / 127.5;
     for i in 0..plane {
@@ -466,8 +492,12 @@ fn check_ip(
     img: &RgbImage,
     top_k: usize,
     mask_identity: bool,
+    hit_sim_override: Option<f32>,
+    review_sim_override: Option<f32>,
 ) -> Result<(&'static str, Vec<serde_json::Value>, f64)> {
     let t0 = Instant::now();
+    let hit_sim = hit_sim_override.unwrap_or(ip.hit_sim);
+    let review_sim = review_sim_override.unwrap_or(ip.review_sim);
     let emb = embed_ip(ip, img)?;
     let matches: Vec<serde_json::Value> = {
         let g = ip.gallery.read().unwrap();
@@ -479,7 +509,7 @@ fn check_ip(
                 let en = m.name_en.trim();
                 let display = if !zh.is_empty() { zh } else if !en.is_empty() { en } else { &m.qid };
                 let sub = clean_subname(zh, en);
-                let st = if sim >= ip.hit_sim { "hit" } else if sim >= ip.review_sim { "review" } else { "clear" };
+                let st = if sim >= hit_sim { "hit" } else if sim >= review_sim { "review" } else { "clear" };
                 if mask_identity {
                     serde_json::json!({
                         "category": m.category,
@@ -487,7 +517,7 @@ fn check_ip(
                         "similarity": round_f(sim, 10000.0),
                         "confidence": round_f(cos_to_ip_confidence(sim), 10.0),
                         "status": st,
-                        "hit": sim >= ip.hit_sim,
+                        "hit": sim >= hit_sim,
                     })
                 } else {
                     serde_json::json!({
@@ -502,7 +532,7 @@ fn check_ip(
                         "similarity": round_f(sim, 10000.0),
                         "confidence": round_f(cos_to_ip_confidence(sim), 10.0),
                         "status": st,
-                        "hit": sim >= ip.hit_sim,
+                        "hit": sim >= hit_sim,
                     })
                 }
             })
@@ -515,6 +545,21 @@ fn check_ip(
         .unwrap_or("clear");
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     Ok((status, matches, ms))
+}
+
+#[derive(Clone, Copy)]
+struct CheckOpts {
+    threshold: f32,
+    review_threshold: f32,
+    gap_min: f32,
+    top_k: usize,
+    draw: bool,
+    strict_video: bool,
+    mask_identity: bool,
+    enable_ip: bool,
+    force_tta: bool,
+    ip_hit_sim: Option<f32>,
+    ip_review_sim: Option<f32>,
 }
 
 fn build_stats_json(state: &AppState) -> serde_json::Value {
@@ -539,6 +584,7 @@ fn build_stats_json(state: &AppState) -> serde_json::Value {
         "emb_dim": state.emb_dim,
         "mode": if state.is_sface { "sface" } else { "arcface" },
         "calib": { "s0": s0, "k": k },
+        "auto_tta": state.enable_auto_tta,
         "provider": state.provider,
         "by_category": by_cat,
         "by_source": by_src,
@@ -547,6 +593,7 @@ fn build_stats_json(state: &AppState) -> serde_json::Value {
     if let Some(ip) = &state.ip {
         let ig = ip.gallery.read().unwrap();
         let iuniq: HashSet<&str> = ig.meta.iter().map(|m| m.qid.as_str()).collect();
+        let (is0, ik) = ip_calib_params();
         stats["ip_model_name"] = serde_json::json!(ip.model_name);
         stats["ip_model_size_mb"] = serde_json::json!(ip.model_size_mb);
         stats["ip_emb_dim"] = serde_json::json!(ip.emb_dim);
@@ -554,211 +601,248 @@ fn build_stats_json(state: &AppState) -> serde_json::Value {
         stats["ip_total_templates"] = serde_json::json!(ig.meta.len());
         stats["ip_gallery_size_mb"] = serde_json::json!(((ig.embs_fp16.len() * 2) as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0);
         stats["ip_provider"] = serde_json::json!(ip.provider);
-        stats["ip_hit_sim"] = serde_json::json!(ip.hit_sim);
-        stats["ip_review_sim"] = serde_json::json!(ip.review_sim);
+        stats["ip_hit_sim"] = serde_json::json!(round_f(ip.hit_sim, 10000.0));
+        stats["ip_review_sim"] = serde_json::json!(round_f(ip.review_sim, 10000.0));
+        stats["ip_calib"] = serde_json::json!({ "s0": is0, "k": ik });
     }
     stats
 }
 
-fn recognize_rgb(
-    state: &AppState,
-    img: &RgbImage,
-    threshold: f32,
-    review_threshold: f32,
-    gap_min: f32,
-    top_k: usize,
-    draw: bool,
-    strict_video: bool,
-    mask_identity: bool,
-) -> Result<serde_json::Value> {
-    let t0 = Instant::now();
-    let faces = {
-        let mut det = state.det_pool.checkout();
-        yunet::detect_yunet(&mut det, img, 0.50, 0.30, 50)?
-    };
-    let detect_ms = t0.elapsed().as_secs_f64() * 1000.0;
+fn recognize_rgb(state: &AppState, img: &RgbImage, opts: CheckOpts) -> Result<serde_json::Value> {
+    let wall_t0 = Instant::now();
+    let should_run_ip = opts.enable_ip
+        && !opts.strict_video
+        && state
+            .ip
+            .as_ref()
+            .map(|ip| !ip.gallery.read().unwrap().meta.is_empty())
+            .unwrap_or(false);
 
-    let mut align_ms = 0.0;
-    let mut embed_ms = 0.0;
-    let mut search_ms = 0.0;
-
-    let mut vis_scale = 1.0f32;
-    let mut vis_img = if draw {
-        let (w, h) = img.dimensions();
-        if w > 1200 {
-            vis_scale = 1200.0 / w as f32;
-            Some(image::imageops::resize(img, 1200, ((h as f32 * vis_scale).round() as u32).max(1), FilterType::Triangle))
+    // Run Human Face path (YuNet + AuraFace/SFace) and IP path (SigLIP2) IN PARALLEL!
+    let (face_pack, ip_payload) = std::thread::scope(|s| {
+        let ip_handle = if should_run_ip {
+            let ip = state.ip.as_ref().unwrap();
+            Some(s.spawn(move || check_ip(ip, img, opts.top_k.max(3), opts.mask_identity, opts.ip_hit_sim, opts.ip_review_sim)))
         } else {
-            Some(img.clone())
-        }
-    } else {
-        None
-    };
+            None
+        };
 
-    let mut face_results = Vec::new();
-    let mut overall = "clear";
-    for (idx, f) in faces.iter().enumerate() {
-        let ta = Instant::now();
-        let aligned = yunet::align_face_5pt(img, &f.landmarks, 112);
-        align_ms += ta.elapsed().as_secs_f64() * 1000.0;
-
-        let (q_ok, _) = yunet::check_face_quality(f, &aligned, strict_video);
-        if strict_video && !q_ok {
-            continue;
-        }
-        let bs = yunet::blur_score(&aligned);
-
-        let te = Instant::now();
-        let emb = embed_aligned(state, &aligned, false)?;
-        let mut tta_used = false;
-        let search_fn = |q: &[f32]| -> (Vec<(usize, f32)>, f32) {
-            let g = state.gallery.read().unwrap();
-            let raw_hits = g.search(q, top_k.max(10));
-            let top1_sim = raw_hits.first().map(|x| x.1).unwrap_or(0.0);
-            let top1_qid = raw_hits.first().map(|x| g.meta[x.0].qid.as_str()).unwrap_or("");
-            // Compute margin against the highest-scoring DIFFERENT identity (qid),
-            // so multiple templates of the same person don't suppress margin_gap!
-            let next_diff_sim = raw_hits
-                .iter()
-                .skip(1)
-                .find(|(ci, _)| g.meta[*ci].qid != top1_qid)
-                .map(|(_, s)| *s)
-                .unwrap_or(0.0);
-            let computed_gap = if raw_hits.len() <= 1 || (next_diff_sim == 0.0 && raw_hits.iter().all(|(ci, _)| g.meta[*ci].qid == top1_qid)) {
-                1.0f32
-            } else {
-                round_f(top1_sim - next_diff_sim, 10000.0) as f32
+        let face_res = (|| -> Result<(Vec<serde_json::Value>, &'static str, Option<RgbImage>, f64, f64, f64, f64)> {
+            let t0 = Instant::now();
+            let faces = {
+                let mut det = state.det_pool.checkout();
+                yunet::detect_yunet(&mut det, img, 0.50, 0.30, 50)?
             };
-            (raw_hits, computed_gap)
-        };
-        let mut first_pass = search_fn(&emb);
-        let first_top1 = first_pass.0.first().map(|x| x.1).unwrap_or(0.0);
-        // Adaptive Flip-TTA: if a face lands in the borderline/angled zone below hit threshold,
-        // automatically fuse the horizontally flipped embedding to rescue side-profile/occluded shots.
-        if state.enable_auto_tta && first_top1 >= (review_threshold - 0.12) && first_top1 < threshold {
-            tta_used = true;
-            if let Ok(emb_tta) = embed_aligned(state, &aligned, true) {
-                let tta_pass = search_fn(&emb_tta);
-                if tta_pass.0.first().map(|x| x.1).unwrap_or(0.0) >= first_top1 {
-                    first_pass = tta_pass;
+            let detect_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let mut align_ms = 0.0;
+            let mut embed_ms = 0.0;
+            let mut search_ms = 0.0;
+
+            let mut vis_scale = 1.0f32;
+            let mut vis_img = if opts.draw {
+                let (w, h) = img.dimensions();
+                if w > 1200 {
+                    vis_scale = 1200.0 / w as f32;
+                    Some(image::imageops::resize(img, 1200, ((h as f32 * vis_scale).round() as u32).max(1), FilterType::Triangle))
+                } else {
+                    Some(img.clone())
                 }
-            }
-        }
-        embed_ms += te.elapsed().as_secs_f64() * 1000.0;
+            } else {
+                None
+            };
 
-        let ts = Instant::now();
-        let (top_matches, gap) = {
-            let (raw_hits, computed_gap) = first_pass;
-            let g = state.gallery.read().unwrap();
-            let matches: Vec<serde_json::Value> = raw_hits
-                .into_iter()
-                .take(top_k)
-                .map(|(ci, sim)| {
-                    let m = &g.meta[ci];
-                    let zh = m.name_zh.trim();
-                    let en = m.name_en.trim();
-                    let display = if !zh.is_empty() { zh } else if !en.is_empty() { en } else { &m.qid };
-                    let sub = clean_subname(zh, en);
-                    let st = if sim >= threshold { "hit" } else if sim >= review_threshold { "review" } else { "clear" };
-                    if mask_identity {
-                        serde_json::json!({
-                            "category": m.category,
-                            "category_label": category_label(&m.category),
-                            "similarity": round_f(sim, 10000.0),
-                            "confidence": round_f(cos_to_confidence(sim, state.is_sface), 10.0),
-                            "status": st,
-                            "hit": sim >= threshold,
-                        })
+            let mut face_results = Vec::new();
+            let mut face_overall = "clear";
+            for (idx, f) in faces.iter().enumerate() {
+                let ta = Instant::now();
+                let aligned = yunet::align_face_5pt(img, &f.landmarks, 112);
+                align_ms += ta.elapsed().as_secs_f64() * 1000.0;
+
+                let (q_ok, _) = yunet::check_face_quality(f, &aligned, opts.strict_video);
+                if opts.strict_video && !q_ok {
+                    continue;
+                }
+                let bs = yunet::blur_score(&aligned);
+
+                let te = Instant::now();
+                let search_fn = |q: &[f32]| -> (Vec<(usize, f32)>, f32, usize) {
+                    let g = state.gallery.read().unwrap();
+                    let raw_hits = g.search(q, opts.top_k.max(10));
+                    let top1_sim = raw_hits.first().map(|x| x.1).unwrap_or(0.0);
+                    let top1_qid = raw_hits.first().map(|x| g.meta[x.0].qid.as_str()).unwrap_or("");
+                    let next_diff_sim = raw_hits
+                        .iter()
+                        .skip(1)
+                        .find(|(ci, _)| g.meta[*ci].qid != top1_qid)
+                        .map(|(_, s)| *s)
+                        .unwrap_or(0.0);
+                    let computed_gap = if raw_hits.len() <= 1 || (next_diff_sim == 0.0 && raw_hits.iter().all(|(ci, _)| g.meta[*ci].qid == top1_qid)) {
+                        1.0f32
                     } else {
-                        serde_json::json!({
-                            "index": ci,
-                            "qid": m.qid,
-                            "name_zh": zh,
-                            "name_en": sub,
-                            "display_name": display,
-                            "category": m.category,
-                            "category_label": category_label(&m.category),
-                            "source": m.source,
-                            "similarity": round_f(sim, 10000.0),
-                            "confidence": round_f(cos_to_confidence(sim, state.is_sface), 10.0),
-                            "status": st,
-                            "hit": sim >= threshold,
-                        })
-                    }
-                })
-                .collect();
-            (matches, computed_gap)
-        };
-        search_ms += ts.elapsed().as_secs_f64() * 1000.0;
+                        round_f(top1_sim - next_diff_sim, 10000.0) as f32
+                    };
+                    let support = if top1_qid.is_empty() {
+                        0
+                    } else {
+                        raw_hits.iter().filter(|(ci, s)| g.meta[*ci].qid == top1_qid && *s >= opts.review_threshold - 0.05).count()
+                    };
+                    (raw_hits, computed_gap, support)
+                };
 
-        let top1_sim = top_matches.first().and_then(|b| b.get("similarity").and_then(|v| v.as_f64())).unwrap_or(0.0) as f32;
-        let best = top_matches.first().cloned();
-        let status = if top_matches.is_empty() {
-            "clear"
-        } else if top1_sim >= threshold && (top_matches.len() == 1 || gap >= gap_min) {
-            "hit"
-        } else if top1_sim >= review_threshold {
-            "review"
-        } else {
-            "clear"
-        };
-        if status == "hit" {
+                let mut tta_used = opts.force_tta;
+                let mut best_pass = if opts.force_tta {
+                    let emb_tta = embed_aligned(state, &aligned, true)?;
+                    search_fn(&emb_tta)
+                } else {
+                    // Reuse the unflipped embedding & tensor when adaptive Flip-TTA triggers
+                    // so TTA runs only 1 extra forward pass (flip only) instead of 2!
+                    let x = build_face_tensor(&aligned, state.is_sface);
+                    let mut e1 = {
+                        let mut rec = state.rec_pool.checkout();
+                        run_rec_once(state, &mut rec, &x)?
+                    };
+                    let mut p = search_fn(&e1);
+                    let first_top1 = p.0.first().map(|x| x.1).unwrap_or(0.0);
+                    if state.enable_auto_tta && first_top1 >= (opts.review_threshold - 0.12) && first_top1 < opts.threshold {
+                        tta_used = true;
+                        let xf = flip_nchw_112(&x);
+                        let e2_res = {
+                            let mut rec = state.rec_pool.checkout();
+                            run_rec_once(state, &mut rec, &xf)
+                        };
+                        if let Ok(e2) = e2_res {
+                            for i in 0..e1.len() { e1[i] += e2[i]; }
+                            l2_norm(&mut e1);
+                            let tta_pass = search_fn(&e1);
+                            if tta_pass.0.first().map(|x| x.1).unwrap_or(0.0) >= first_top1 {
+                                p = tta_pass;
+                            }
+                        }
+                    }
+                    p
+                };
+                let _ = &mut best_pass;
+                embed_ms += te.elapsed().as_secs_f64() * 1000.0;
+
+                let ts = Instant::now();
+                let (top_matches, gap, support_count) = {
+                    let (raw_hits, computed_gap, support) = best_pass;
+                    let g = state.gallery.read().unwrap();
+                    let matches: Vec<serde_json::Value> = raw_hits
+                        .into_iter()
+                        .take(opts.top_k)
+                        .map(|(ci, sim)| {
+                            let m = &g.meta[ci];
+                            let zh = m.name_zh.trim();
+                            let en = m.name_en.trim();
+                            let display = if !zh.is_empty() { zh } else if !en.is_empty() { en } else { &m.qid };
+                            let sub = clean_subname(zh, en);
+                            let st = if sim >= opts.threshold { "hit" } else if sim >= opts.review_threshold { "review" } else { "clear" };
+                            if opts.mask_identity {
+                                serde_json::json!({
+                                    "category": m.category,
+                                    "category_label": category_label(&m.category),
+                                    "similarity": round_f(sim, 10000.0),
+                                    "confidence": round_f(cos_to_confidence(sim, state.is_sface), 10.0),
+                                    "status": st,
+                                    "hit": sim >= opts.threshold,
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "index": ci,
+                                    "qid": m.qid,
+                                    "name_zh": zh,
+                                    "name_en": sub,
+                                    "display_name": display,
+                                    "category": m.category,
+                                    "category_label": category_label(&m.category),
+                                    "source": m.source,
+                                    "similarity": round_f(sim, 10000.0),
+                                    "confidence": round_f(cos_to_confidence(sim, state.is_sface), 10.0),
+                                    "status": st,
+                                    "hit": sim >= opts.threshold,
+                                })
+                            }
+                        })
+                        .collect();
+                    (matches, computed_gap, support)
+                };
+                search_ms += ts.elapsed().as_secs_f64() * 1000.0;
+
+                let top1_sim = top_matches.first().and_then(|b| b.get("similarity").and_then(|v| v.as_f64())).unwrap_or(0.0) as f32;
+                let best = top_matches.first().cloned();
+                // gap is already computed against the next distinct identity (qid) across top>=10,
+                // so top_k=1 cannot bypass gap_min!
+                let status = if top_matches.is_empty() {
+                    "clear"
+                } else if top1_sim >= opts.threshold && gap >= opts.gap_min {
+                    "hit"
+                } else if top1_sim >= opts.review_threshold {
+                    "review"
+                } else {
+                    "clear"
+                };
+                if status == "hit" {
+                    face_overall = "hit";
+                } else if status == "review" && face_overall == "clear" {
+                    face_overall = "review";
+                }
+
+                if let Some(vis) = vis_img.as_mut() {
+                    let color = match status {
+                        "hit" => Rgb([217, 45, 32]),
+                        "review" => Rgb([181, 71, 8]),
+                        _ => Rgb([6, 118, 71]),
+                    };
+                    let x1 = (f.box_xywh[0] * vis_scale).round() as i32;
+                    let y1 = (f.box_xywh[1] * vis_scale).round() as i32;
+                    let x2 = ((f.box_xywh[0] + f.box_xywh[2]) * vis_scale).round() as i32;
+                    let y2 = ((f.box_xywh[1] + f.box_xywh[3]) * vis_scale).round() as i32;
+                    yunet::draw_rect_rgb(vis, x1, y1, x2, y2, color, 3);
+                }
+
+                let mut obj = serde_json::json!({
+                    "face_id": idx + 1,
+                    "box": [round_f(f.box_xywh[0], 10.0), round_f(f.box_xywh[1], 10.0), round_f(f.box_xywh[2], 10.0), round_f(f.box_xywh[3], 10.0)],
+                    "det_score": round_f(f.score, 1000.0),
+                    "blur": (bs * 10.0).round() / 10.0,
+                    "margin_gap": round_f(gap, 10000.0),
+                    "support_count": support_count,
+                    "tta_used": tta_used,
+                    "status": status,
+                    "hit": status == "hit",
+                    "best": best,
+                    "top_matches": top_matches,
+                });
+                if opts.draw {
+                    obj["face_thumb"] = serde_json::json!(encode_jpeg_b64(&aligned, 90));
+                }
+                face_results.push(obj);
+            }
+            Ok((face_results, face_overall, vis_img, detect_ms, align_ms, embed_ms, search_ms))
+        })();
+
+        let ip_res = ip_handle.and_then(|h| h.join().ok()).and_then(|r| r.ok());
+        (face_res, ip_res)
+    });
+
+    let (face_results, mut overall, vis_img, detect_ms, align_ms, embed_ms, search_ms) = face_pack?;
+    let mut ip_ms = 0.0;
+    let mut ip_status_val: Option<&'static str> = None;
+    let mut ip_matches_val: Option<Vec<serde_json::Value>> = None;
+    if let Some((ist, imatches, ims)) = ip_payload {
+        ip_ms = ims;
+        if ist == "hit" {
             overall = "hit";
-        } else if status == "review" && overall == "clear" {
+        } else if ist == "review" && overall == "clear" {
             overall = "review";
         }
-
-        if let Some(vis) = vis_img.as_mut() {
-            let color = match status {
-                "hit" => Rgb([217, 45, 32]),
-                "review" => Rgb([181, 71, 8]),
-                _ => Rgb([6, 118, 71]),
-            };
-            let x1 = (f.box_xywh[0] * vis_scale).round() as i32;
-            let y1 = (f.box_xywh[1] * vis_scale).round() as i32;
-            let x2 = ((f.box_xywh[0] + f.box_xywh[2]) * vis_scale).round() as i32;
-            let y2 = ((f.box_xywh[1] + f.box_xywh[3]) * vis_scale).round() as i32;
-            yunet::draw_rect_rgb(vis, x1, y1, x2, y2, color, 3);
-        }
-
-        let mut obj = serde_json::json!({
-            "face_id": idx + 1,
-            "box": [round_f(f.box_xywh[0], 10.0), round_f(f.box_xywh[1], 10.0), round_f(f.box_xywh[2], 10.0), round_f(f.box_xywh[3], 10.0)],
-            "det_score": round_f(f.score, 1000.0),
-            "blur": (bs * 10.0).round() / 10.0,
-            "margin_gap": round_f(gap, 10000.0),
-            "tta_used": tta_used,
-            "status": status,
-            "hit": status == "hit",
-            "best": best,
-            "top_matches": top_matches,
-        });
-        if draw {
-            obj["face_thumb"] = serde_json::json!(encode_jpeg_b64(&aligned, 90));
-        }
-        face_results.push(obj);
+        ip_status_val = Some(ist);
+        ip_matches_val = Some(imatches);
     }
 
-    // Dual-path: Anime / Game / Mascot / Logo IP check via SigLIP2 (when enabled & non-empty gallery)
-    let mut ip_payload: Option<(String, Vec<serde_json::Value>, f64)> = None;
-    if !strict_video {
-        if let Some(ip) = &state.ip {
-            let has_items = !ip.gallery.read().unwrap().meta.is_empty();
-            if has_items {
-                if let Ok((ist, imatches, ims)) = check_ip(ip, img, top_k.max(3), mask_identity) {
-                    if ist == "hit" {
-                        overall = "hit";
-                    } else if ist == "review" && overall == "clear" {
-                        overall = "review";
-                    }
-                    ip_payload = Some((ist.to_string(), imatches, ims));
-                }
-            }
-        }
-    }
-
-    let ip_ms = ip_payload.as_ref().map(|x| x.2).unwrap_or(0.0);
-    let total_ms = detect_ms + align_ms + embed_ms + search_ms + ip_ms;
+    let total_ms = wall_t0.elapsed().as_secs_f64() * 1000.0;
     let decision = match overall {
         "hit" => "block",
         "review" => "review",
@@ -781,11 +865,11 @@ fn recognize_rgb(
         },
         "throughput_fps": if total_ms > 0.01 { ((1000.0 / total_ms) * 10.0).round() / 10.0 } else { 0.0 },
     });
-    if let Some((ist, imatches, _)) = ip_payload {
+    if let (Some(ist), Some(imatches)) = (ip_status_val, ip_matches_val) {
         out["ip_status"] = serde_json::json!(ist);
         out["ip_matches"] = serde_json::json!(imatches);
     }
-    if draw {
+    if opts.draw {
         out["annotated_image"] = serde_json::json!(vis_img.as_ref().map(|v| encode_jpeg_b64(v, 90)).unwrap_or_default());
     }
     Ok(out)
@@ -937,12 +1021,15 @@ async fn handle_index(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 async fn handle_healthz(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let g = state.gallery.read().unwrap();
+    let ip_tpls = state.ip.as_ref().map(|ip| ip.gallery.read().unwrap().meta.len()).unwrap_or(0);
     Json(serde_json::json!({
         "status": "ok",
         "workers": state.workers,
         "templates": g.meta.len(),
         "model": state.model_name,
         "provider": state.provider,
+        "ip_enabled": state.ip.is_some(),
+        "ip_templates": ip_tpls,
     }))
 }
 
@@ -962,6 +1049,12 @@ struct V1CheckQuery {
     top_k: usize,
     #[serde(default)]
     mask_identity: bool,
+    #[serde(default = "def_true")]
+    enable_ip: bool,
+    #[serde(default)]
+    tta: bool,
+    ip_hit_sim: Option<f32>,
+    ip_review_sim: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -977,11 +1070,18 @@ struct V1CheckJson {
     top_k: usize,
     #[serde(default)]
     mask_identity: bool,
+    #[serde(default = "def_true")]
+    enable_ip: bool,
+    #[serde(default)]
+    tta: bool,
+    ip_hit_sim: Option<f32>,
+    ip_review_sim: Option<f32>,
 }
 fn def_hit_pct() -> f32 { 89.5 }
 fn def_rev_pct() -> f32 { 63.0 }
 fn def_gap() -> f32 { 0.05 }
 fn def_topk() -> usize { 5 }
+fn def_true() -> bool { true }
 
 /// Production high-concurrency API endpoint.
 /// Supports three Content-Types:
@@ -1001,10 +1101,10 @@ async fn handle_v1_check(
         .unwrap_or("")
         .to_lowercase();
 
-    let (img_bytes, threshold_pct, review_pct, gap_min, top_k, mask_identity): (Vec<u8>, f32, f32, f32, usize, bool) =
+    let (img_bytes, threshold_pct, review_pct, gap_min, top_k, mask_identity, enable_ip, force_tta, ip_hit_sim, ip_review_sim) =
         if ct.starts_with("image/") || ct.contains("application/octet-stream") {
             match axum::body::to_bytes(req.into_body(), 64 * 1024 * 1024).await {
-                Ok(b) if !b.is_empty() => (b.to_vec(), q.threshold_pct, q.review_pct, q.gap_min, q.top_k, q.mask_identity),
+                Ok(b) if !b.is_empty() => (b.to_vec(), q.threshold_pct, q.review_pct, q.gap_min, q.top_k, q.mask_identity, q.enable_ip, q.tta, q.ip_hit_sim, q.ip_review_sim),
                 Ok(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "请求体为空"}))).into_response(),
                 Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"detail": format!("读取请求体失败: {e}")}))).into_response(),
             }
@@ -1015,6 +1115,7 @@ async fn handle_v1_check(
             };
             let mut bytes = Vec::new();
             let (mut hp, mut rp, mut gm, mut tk, mut mi) = (q.threshold_pct, q.review_pct, q.gap_min, q.top_k, q.mask_identity);
+            let (mut eip, mut ftta, mut ih, mut ir) = (q.enable_ip, q.tta, q.ip_hit_sim, q.ip_review_sim);
             while let Ok(Some(field)) = mp.next_field().await {
                 match field.name().unwrap_or("") {
                     "file" | "image" => { if let Ok(b) = field.bytes().await { bytes = b.to_vec(); } }
@@ -1023,13 +1124,17 @@ async fn handle_v1_check(
                     "gap_min" => { if let Ok(s) = field.text().await { gm = s.parse().unwrap_or(gm); } }
                     "top_k" => { if let Ok(s) = field.text().await { tk = s.parse().unwrap_or(tk); } }
                     "mask_identity" => { if let Ok(s) = field.text().await { mi = s == "true" || s == "1"; } }
+                    "enable_ip" => { if let Ok(s) = field.text().await { eip = s != "false" && s != "0"; } }
+                    "tta" => { if let Ok(s) = field.text().await { ftta = s == "true" || s == "1"; } }
+                    "ip_hit_sim" => { if let Ok(s) = field.text().await { ih = s.parse().ok(); } }
+                    "ip_review_sim" => { if let Ok(s) = field.text().await { ir = s.parse().ok(); } }
                     _ => {}
                 }
             }
             if bytes.is_empty() {
                 return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "multipart 缺少 file 字段"}))).into_response();
             }
-            (bytes, hp, rp, gm, tk, mi)
+            (bytes, hp, rp, gm, tk, mi, eip, ftta, ih, ir)
         } else if ct.contains("application/json") {
             let body = match axum::body::to_bytes(req.into_body(), 64 * 1024 * 1024).await {
                 Ok(b) => b,
@@ -1044,7 +1149,7 @@ async fn handle_v1_check(
                 Ok(b) => b,
                 Err(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "image_base64 解码失败"}))).into_response(),
             };
-            (decoded, parsed.threshold_pct, parsed.review_pct, parsed.gap_min, parsed.top_k, parsed.mask_identity)
+            (decoded, parsed.threshold_pct, parsed.review_pct, parsed.gap_min, parsed.top_k, parsed.mask_identity, parsed.enable_ip, parsed.tta, parsed.ip_hit_sim, parsed.ip_review_sim)
         } else {
             return (
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -1052,14 +1157,25 @@ async fn handle_v1_check(
             ).into_response();
         };
 
-    let th = confidence_to_cos(threshold_pct, state.is_sface);
-    let rev = confidence_to_cos(review_pct, state.is_sface);
+    let opts = CheckOpts {
+        threshold: confidence_to_cos(threshold_pct, state.is_sface),
+        review_threshold: confidence_to_cos(review_pct, state.is_sface),
+        gap_min,
+        top_k: top_k.clamp(1, 20),
+        draw: false,
+        strict_video: false,
+        mask_identity,
+        enable_ip,
+        force_tta,
+        ip_hit_sim,
+        ip_review_sim,
+    };
     let sc = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let img = image::load_from_memory(&img_bytes)
             .map_err(|_| anyhow::anyhow!("无法解析图片"))?
             .to_rgb8();
-        recognize_rgb(&sc, &img, th, rev, gap_min, top_k, false, false, mask_identity)
+        recognize_rgb(&sc, &img, opts)
     })
     .await;
     match res {
@@ -1080,6 +1196,10 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
     let mut sample_fps = 1.0f32;
     let mut max_frames = 24usize;
     let mut mask_identity = false;
+    let mut enable_ip = true;
+    let mut force_tta = false;
+    let mut ip_hit_sim: Option<f32> = None;
+    let mut ip_review_sim: Option<f32> = None;
 
     while let Ok(Some(field)) = mp.next_field().await {
         let name = field.name().unwrap_or("").to_string();
@@ -1095,6 +1215,10 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
             "sample_fps" => { if let Ok(s) = field.text().await { sample_fps = s.parse().unwrap_or(1.0); } }
             "max_frames" => { if let Ok(s) = field.text().await { max_frames = s.parse().unwrap_or(24); } }
             "mask_identity" => { if let Ok(s) = field.text().await { mask_identity = s == "true" || s == "1"; } }
+            "enable_ip" => { if let Ok(s) = field.text().await { enable_ip = s != "false" && s != "0"; } }
+            "tta" => { if let Ok(s) = field.text().await { force_tta = s == "true" || s == "1"; } }
+            "ip_hit_sim" => { if let Ok(s) = field.text().await { ip_hit_sim = s.parse().ok(); } }
+            "ip_review_sim" => { if let Ok(s) = field.text().await { ip_review_sim = s.parse().ok(); } }
             _ => {}
         }
     }
@@ -1111,11 +1235,21 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
             Ok(i) => i.to_rgb8(),
             Err(_) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"detail": "无法解析图片"}))).into_response(),
         };
+        let opts = CheckOpts {
+            threshold,
+            review_threshold,
+            gap_min,
+            top_k: top_k.clamp(1, 20),
+            draw: true,
+            strict_video: false,
+            mask_identity,
+            enable_ip,
+            force_tta,
+            ip_hit_sim,
+            ip_review_sim,
+        };
         let sc = state.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            recognize_rgb(&sc, &img, threshold, review_threshold, gap_min, top_k, true, false, mask_identity)
-        })
-        .await;
+        let res = tokio::task::spawn_blocking(move || recognize_rgb(&sc, &img, opts)).await;
         return match res {
             Ok(Ok(mut val)) => {
                 val["type"] = serde_json::json!("image");
@@ -1138,8 +1272,21 @@ async fn handle_detect(State(state): State<Arc<AppState>>, mut mp: Multipart) ->
         let mut summary_map: HashMap<String, serde_json::Value> = HashMap::new();
         let (mut sum_det, mut sum_emb, mut sum_search) = (0.0, 0.0, 0.0);
 
+        let vopts = CheckOpts {
+            threshold,
+            review_threshold,
+            gap_min,
+            top_k: 3,
+            draw: true,
+            strict_video: true,
+            mask_identity,
+            enable_ip: false,
+            force_tta,
+            ip_hit_sim: None,
+            ip_review_sim: None,
+        };
         for (idx, (t_sec, fr)) in frames.iter().enumerate() {
-            let out = recognize_rgb(&sc, fr, threshold, review_threshold, gap_min, 3, true, true, mask_identity)?;
+            let out = recognize_rgb(&sc, fr, vopts)?;
             sum_det += out["latency_ms"]["detect"].as_f64().unwrap_or(0.0);
             sum_emb += out["latency_ms"]["embed"].as_f64().unwrap_or(0.0);
             sum_search += out["latency_ms"]["search"].as_f64().unwrap_or(0.0);
@@ -1622,8 +1769,13 @@ async fn main() -> Result<()> {
                 let bytes = fs::read(input)?;
                 let frames = extract_video_frames_ffmpeg(&bytes, &ext, *sample_fps, *max_frames)?;
                 let mut results = Vec::new();
+                let vopts = CheckOpts {
+                    threshold: th, review_threshold: rev, gap_min: *gap_min, top_k: *top_k,
+                    draw: false, strict_video: true, mask_identity: *mask_identity,
+                    enable_ip: false, force_tta: false, ip_hit_sim: None, ip_review_sim: None,
+                };
                 for (i, (t, fr)) in frames.iter().enumerate() {
-                    let r = recognize_rgb(&state, fr, th, rev, *gap_min, *top_k, false, true, *mask_identity)?;
+                    let r = recognize_rgb(&state, fr, vopts)?;
                     if r["decision"] != "allow" {
                         results.push(serde_json::json!({"frame": i, "time_sec": (*t * 100.0).round() / 100.0, "decision": r["decision"], "faces": r["faces"]}));
                     }
@@ -1631,7 +1783,12 @@ async fn main() -> Result<()> {
                 serde_json::json!({"input": input, "type": "video", "sampled_frames": frames.len(), "flagged_frames": results})
             } else {
                 let img = image::open(input)?.to_rgb8();
-                recognize_rgb(&state, &img, th, rev, *gap_min, *top_k, false, false, *mask_identity)?
+                let opts = CheckOpts {
+                    threshold: th, review_threshold: rev, gap_min: *gap_min, top_k: *top_k,
+                    draw: false, strict_video: false, mask_identity: *mask_identity,
+                    enable_ip: true, force_tta: false, ip_hit_sim: None, ip_review_sim: None,
+                };
+                recognize_rgb(&state, &img, opts)?
             };
             if *json {
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -1664,12 +1821,24 @@ async fn main() -> Result<()> {
                 if let Some(faces) = out["faces"].as_array() {
                     for f in faces {
                         let b = &f["best"];
-                        println!("  #{} [{}] {} ({:.1}%, cos {:.4}, gap {:.3})",
-                            f["face_id"], f["status"].as_str().unwrap_or(""),
+                        let tta = if f["tta_used"].as_bool().unwrap_or(false) { " TTA" } else { "" };
+                        let sup = f["support_count"].as_u64().unwrap_or(0);
+                        println!("  #{} [{}{}] {} ({:.1}%, cos {:.4}, gap {:.3}, support x{})",
+                            f["face_id"], f["status"].as_str().unwrap_or(""), tta,
                             b["display_name"].as_str().unwrap_or(b["category_label"].as_str().unwrap_or("-")),
                             b["confidence"].as_f64().unwrap_or(0.0),
                             b["similarity"].as_f64().unwrap_or(0.0),
-                            f["margin_gap"].as_f64().unwrap_or(0.0));
+                            f["margin_gap"].as_f64().unwrap_or(0.0), sup);
+                    }
+                }
+                if let Some(ips) = out["ip_matches"].as_array() {
+                    if let Some(b) = ips.first() {
+                        println!("  IP [{}] {} ({:.1}%, cos {:.4}, {})",
+                            out["ip_status"].as_str().unwrap_or("clear"),
+                            b["display_name"].as_str().unwrap_or(b["category_label"].as_str().unwrap_or("-")),
+                            b["confidence"].as_f64().unwrap_or(0.0),
+                            b["similarity"].as_f64().unwrap_or(0.0),
+                            b["category_label"].as_str().unwrap_or(""));
                     }
                 }
             }
@@ -1688,9 +1857,14 @@ async fn main() -> Result<()> {
         Some(Commands::Bench { input, concurrency, requests }) => {
             let state = init_state(&cli, None)?;
             let img = Arc::new(image::open(input)?.to_rgb8());
+            let bopts = CheckOpts {
+                threshold: 0.55, review_threshold: 0.46, gap_min: 0.05, top_k: 5,
+                draw: false, strict_video: false, mask_identity: false,
+                enable_ip: true, force_tta: false, ip_hit_sim: None, ip_review_sim: None,
+            };
             // Warmup on actual image
             for _ in 0..2 {
-                let _ = recognize_rgb(&state, &img, 0.55, 0.46, 0.05, 5, false, false, false);
+                let _ = recognize_rgb(&state, &img, bopts);
             }
             let total = (*requests).max(1);
             let conc = (*concurrency).max(1);
@@ -1709,7 +1883,7 @@ async fn main() -> Result<()> {
                         let i = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= total { break; }
                         let ts = Instant::now();
-                        let _ = recognize_rgb(&sc, &ic, 0.55, 0.46, 0.05, 5, false, false, false);
+                        let _ = recognize_rgb(&sc, &ic, bopts);
                         lc.lock().unwrap().push(ts.elapsed().as_secs_f64() * 1000.0);
                     }
                 }));

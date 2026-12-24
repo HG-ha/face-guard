@@ -7,18 +7,18 @@
 ## 特性
 
 - **纯 Rust 推理管道**：`YuNet` ONNX 3 尺度解码 + NMS + 5 点 Umeyama 相似变换对齐 + 双线性重采样，零 OpenCV C++ 依赖。
-- **原生高并发**：内置有界 `SessionPool`（`--workers` / `NUM_WORKERS`），多路 `det` / `rec` 会话池流水线并行，搭配 `tokio` + `spawn_blocking` + `rayon` 无锁并行余弦检索（`8` 路展开 + `O(N)` Top-K 选择）。
+- **原生高并发**：内置有界 `SessionPool`（`--workers` / `NUM_WORKERS`），**人脸路与 IP 路通过 `std::thread::scope` 并行执行**，`fast_image_resize` SIMD 缩放（`YuNet` + `SigLIP 2`），搭配 `tokio` + `spawn_blocking` + `rayon` 无锁并行余弦检索（`8` 路展开 + `O(N)` Top-K 选择）。
 - **API + Web + CLI 一体化**：
-  - 生产级高并发 API：`GET /healthz`、`POST /api/v1/check`（原生支持**原始二进制 `image/*` / `application/octet-stream`**、`multipart/form-data` 和 JSON `image_base64`，支持 `mask_identity=true` 脱敏模式，直接返回 `decision: block | review | allow`）。
-  - 控制台工作台：左右分栏操作台、**支持剪贴板直接粘贴图片（`Cmd/Ctrl + V`）**、拖动阈值滑块**前端即时重算**（无需重复上传）、检测到的人脸缩略图一键录入底库队列。
+  - 生产级高并发 API：`GET /healthz`、`POST /api/v1/check`（原生支持**原始二进制 `image/*` / `application/octet-stream`**、`multipart/form-data` 和 JSON `image_base64`，支持 `mask_identity=true` 脱敏、`enable_ip`、`tta` 及 IP 阈值参数覆盖，直接返回 `decision: block | review | allow`）。
+  - 控制台工作台：左右分栏操作台、综合决策横幅、**支持剪贴板直接粘贴图片（`Cmd/Ctrl + V`）**、拖动滑块**前端即时重算**（无需重复上传）、人脸 `TTA` 与多模板佐证（`×N 模板`）徽章、**IP 检测卡片 / 动态录入 / 底库管理一键切换**。
   - CLI 子命令：`serve`、`check`、`enroll`、`stats`、`bench`。
 - **双路合规检测（可选）**：
-  - **真人肖像路**：`YuNet` + `AuraFace-v1`（默认，512 维，GPU 优选）或 `SFace`（128 维，CPU 优选）。
+  - **真人肖像路**：`YuNet` + `AuraFace-v1`（默认，512 维，GPU 优选）或 `SFace`（128 维，CPU 优选），内置**零冗余自适应 `Flip-TTA`**（灰区/侧脸仅补跑 1 次翻转推理并复用原图特征）。
   - **动漫 / 游戏 / 吉祥物 IP 路**：配置 `IP_ONNX`（如 `google/siglip2-base-patch16-224` `Apache-2.0` ONNX，768 维）后自动启用，支持 `POST /api/ip/enroll` 零重训动态录入 IP 参考图，未配置时零开销关闭。
 - **百分制可信度 & 防误报门控**：
-  - 使用 Sigmoid 校准将原始余弦相似度映射为直观的 **`1–100%` 可信度**。
+  - 使用 Sigmoid 校准将原始余弦相似度映射为直观的 **`1–100%` 可信度**（默认 `threshold_pct=89.5` 对应余弦 `0.55`）。
   - 视频自动过滤低置信度、过小、模糊、越界黑边裁切及极端侧脸。
-  - 内置 `Top1 - Top2` 差值（`gap >= 0.05`）门控，显著压低 `1:10,000+` 大库同族群误报。
+  - 内置**按不同 `qid` 去重计算**的 `Top1 - Top2` 差值（`gap >= 0.05`）门控（`top_k=1` 也无法绕过），避免同人多模板自降分，并显著压低 `1:10,000+` 大库同族群误报。
 - **免重训动态底库**：通过 Web、API 或 CLI 上传图片/短视频即可即时提取向量入库，原子写入 `.bin` 与 `.json`（`10,000` 人 FP16 向量在 512 维下仅约 **10 MB**，128 维下仅 **2.5 MB**）。
 
 ## 实测性能（NVIDIA GB10 CUDA，`2000×1333` 图片，10,219 人 / 13,355 模板）
@@ -40,7 +40,8 @@
 | **HTTP `POST /api/v1/check` · `2w`（`image/jpeg` 原始二进制）** | 100 | `109.1` | `71.04 ms` | `108.58 ms` | `152.46 ms` | `1425.5 MB` |
 | **HTTP `POST /api/v1/check` · `2w`（`multipart/form-data`）** | 100 | **`118.3`** | **`63.88 ms`** | `111.61 ms` | **`118.70 ms`** | `1425.5 MB` |
 | HTTP `POST /api/v1/check` · `2w`（JSON `base64`） | 100 | `116.6` | `67.63 ms` | **`92.86 ms`** | `128.79 ms` | `1425.5 MB` |
-| **双路引擎（Face + `SigLIP 2` IP）· `2w`** | 60 | **`72.6`** | `100.84 ms` | `152.46 ms` | `165.63 ms` | `1961.5 MB` |
+| **双路引擎（Face + `SigLIP 2` IP）· `2w`（21.7k + 1.35k 模板，并行 + 零冗余 TTA + SIMD）** | 80 | **`64.4`** | `128.48 ms` | `172.23 ms` | **`180.53 ms`** | `1933.0 MB` |
+| **人脸单路（`enable_ip=false`，21.7k 模板 + 自动 TTA）· `2w`** | 80 | **`83.7`** | `106.51 ms` | `121.29 ms` | **`128.86 ms`** | `1933.0 MB` |
 
 > 带宽/序列化对比（同一张 `303.1 KB` JPEG）：原始二进制 `303.1 KB`、multipart `303.2 KB`、JSON base64 **`404.2 KB`（+33.3% 体积膨胀）**。内网吞吐接近（瓶颈在 GPU 推理），但公网带宽与 CPU 编解码开销推荐优先使用原始二进制或 `multipart/form-data`。
 >
@@ -208,11 +209,15 @@ curl -s http://127.0.0.1:8080/api/v1/check \
 
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :---: | :---: | :--- |
-| `threshold_pct` | `f32` | `90.0` | 命中拦截（`hit` / `block`）可信度阈值（`1–99.9`） |
-| `review_pct` | `f32` | `63.0` | 灰区复核（`review`）可信度阈值（`1–99.9`） |
-| `gap_min` | `f32` | `0.05` | `Top1 - Top2` 余弦相似度最小差值门控，防大库同族群误报 |
+| `threshold_pct` | `f32` | `89.5` | 命中拦截（`hit` / `block`）可信度阈值（`1–99.9`，对应余弦 `0.55`） |
+| `review_pct` | `f32` | `63.0` | 灰区复核（`review`）可信度阈值（`1–99.9`，对应余弦 `0.46`） |
+| `gap_min` | `f32` | `0.05` | 按不同 `qid` 计算的 `Top1 - next_diff_qid` 最小差值门控（`top_k=1` 也生效） |
 | `top_k` | `usize` | `5` | 每张人脸返回的候选数量 |
 | `mask_identity` | `bool` | `false` | `true` 时脱敏隐藏 `index`/`qid`/`name_zh`/`name_en`/`display_name`/`source` |
+| `enable_ip` | `bool` | `true` | IP 引擎启用时是否并行执行动漫/游戏/吉祥物 IP 检测 |
+| `tta` | `bool` | `false` | `true` 时强制所有脸使用水平翻转融合（默认仅灰区/侧脸自动触发） |
+| `ip_hit_sim` | `f32` | 服务端默认 (`0.89`) | 可选：覆盖本次请求的 IP 拦截余弦阈值 |
+| `ip_review_sim` | `f32` | 服务端默认 (`0.84`) | 可选：覆盖本次请求的 IP 复核余弦阈值 |
 
 #### 输出字段说明
 
@@ -236,7 +241,9 @@ curl -s http://127.0.0.1:8080/api/v1/check \
 | `box` | `[f32; 4]` | `[x, y, w, h]` 原图像素坐标 |
 | `det_score` | `number` | `0–1`，`YuNet` 人脸检测置信度 |
 | `blur` | `number` | 清晰度分（拉普拉斯方差，越大越清晰；`enroll` 默认要求 `>= 12.0`） |
-| `margin_gap` | `number` | `Top1 - Top2` 原始余弦相似度差值 |
+| `margin_gap` | `number` | 按不同 `qid` 去重计算的 `Top1 - next_diff_qid` 余弦差值 |
+| `support_count` | `number` | Top-10 召回中同身份（`qid`）高分模板佐证数量（多模板命中更可信） |
+| `tta_used` | `bool` | 是否触发/强制使用了水平翻转融合（`Flip-TTA`） |
 | `status` | `string` | **`hit`**（`sim >= threshold && (候选仅1条 || gap >= gap_min)`）/ **`review`**（`sim >= review_threshold`）/ **`clear`** |
 | `hit` | `bool` | 是否命中告警（等价于 `status == "hit"`） |
 | `best` | `object \| null` | `top_matches[0]`（底库为空时为 `null`） |

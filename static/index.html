@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>FaceGuard 肖像检测工作台</title>
+<title>FaceGuard 肖像与 IP 检测工作台</title>
 <style>
   :root {
     --bg: #f5f6f8;
@@ -24,6 +24,9 @@
     --ok: #067647;
     --ok-bg: #ecfdf3;
     --ok-bd: #abefc6;
+    --info: #175cd3;
+    --info-bg: #eff8ff;
+    --info-bd: #b2ddff;
     --radius: 8px;
   }
   * { box-sizing: border-box; }
@@ -37,14 +40,13 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Compact sticky header */
   .topbar {
     position: sticky; top: 0; z-index: 30;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
   }
   .topbar-in {
-    max-width: 1360px; margin: 0 auto; padding: 0 18px;
+    max-width: 1380px; margin: 0 auto; padding: 0 18px;
     height: 50px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   }
   .left-nav { display: flex; align-items: center; gap: 24px; height: 100%; }
@@ -63,7 +65,7 @@
   .tab.active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
 
   .meta-strip {
-    display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-3);
+    display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--ink-3);
     font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
   }
   .meta-sep { color: var(--border-2); }
@@ -72,24 +74,27 @@
     padding: 2px 7px; border-radius: 4px; background: #f2f4f7; border: 1px solid var(--border);
     color: var(--ink-2); font-size: 11.5px; font-weight: 600;
   }
-  @media (max-width: 900px) { .meta-hide-sm { display: none; } }
+  .ip-pill {
+    padding: 1px 6px; border-radius: 4px; background: var(--info-bg); border: 1px solid var(--info-bd);
+    color: var(--info); font-size: 11.5px; font-weight: 600;
+  }
+  @media (max-width: 960px) { .meta-hide-sm { display: none; } }
 
-  /* Main layout */
-  .main { max-width: 1360px; margin: 0 auto; padding: 14px 18px 40px; }
+  .main { max-width: 1380px; margin: 0 auto; padding: 14px 18px 40px; }
   .panel { display: none; }
   .panel.active { display: block; }
 
-  /* Toolbar */
   .toolbar {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
     padding: 10px 14px; margin-bottom: 12px;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
   }
-  .ctl { display: flex; align-items: center; gap: 8px; }
-  .ctl label { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
-  .ctl input[type=range] { width: 120px; accent-color: var(--ink); cursor: pointer; }
-  .ctl-val { font-weight: 650; font-size: 12.5px; min-width: 38px; text-align: right; }
-  .ctl-cos { font-size: 11px; color: var(--ink-3); min-width: 56px; }
+  .ctl { display: flex; align-items: center; gap: 7px; }
+  .ctl label { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+  .ctl input[type=range] { width: 116px; accent-color: var(--ink); cursor: pointer; }
+  .ctl input[type=checkbox] { accent-color: var(--ink); cursor: pointer; }
+  .ctl-val { font-weight: 650; font-size: 12.5px; min-width: 44px; text-align: right; }
+  .ctl-cos { font-size: 11px; color: var(--ink-3); min-width: 54px; }
   .toolbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
   .adv-pop {
     width: 100%; padding-top: 10px; border-top: 1px solid var(--border);
@@ -97,7 +102,16 @@
   }
   .adv-pop.open { display: flex; }
 
-  /* Buttons & Inputs */
+  .seg {
+    display: inline-flex; background: #f2f4f7; border: 1px solid var(--border);
+    border-radius: 6px; padding: 2px; gap: 2px;
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--ink-3); font-size: 12px; font-weight: 550;
+    padding: 4px 10px; border-radius: 4px; cursor: pointer; white-space: nowrap;
+  }
+  .seg button.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+
   .btn {
     height: 32px; padding: 0 14px; border: none; border-radius: 6px;
     background: var(--accent); color: #fff; font-size: 13px; font-weight: 550; cursor: pointer;
@@ -113,7 +127,7 @@
   .btn-ghost:hover { background: var(--sub); color: var(--ink); }
   .btn-xs {
     height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px;
-    background: var(--surface); color: var(--ink-2); font-size: 11.5px; cursor: pointer;
+    background: var(--surface); color: var(--ink-2); font-size: 11.5px; cursor: pointer; white-space: nowrap;
   }
   .btn-xs:hover { border-color: var(--ink); color: var(--ink); }
   .btn-xs.danger:hover { border-color: var(--hit); color: var(--hit); }
@@ -123,12 +137,11 @@
   }
   input[type=text]:focus, input[type=number]:focus, select:focus { border-color: var(--ink); }
 
-  /* Workbench 2-column split */
   .workbench {
-    display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr); gap: 12px;
+    display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(380px, 0.88fr); gap: 12px;
     align-items: start;
   }
-  @media (max-width: 920px) { .workbench { grid-template-columns: 1fr; } }
+  @media (max-width: 940px) { .workbench { grid-template-columns: 1fr; } }
 
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
@@ -137,14 +150,13 @@
   .card-hd {
     padding: 9px 14px; border-bottom: 1px solid var(--border); background: var(--sub);
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    min-height: 40px;
+    min-height: 40px; flex-wrap: wrap;
   }
   .card-title { font-size: 13px; font-weight: 600; color: var(--ink); }
   .card-bd { padding: 12px 14px; }
 
-  /* Upload / Paste zone */
   .drop-stage {
-    min-height: 420px; border: 1.5px dashed var(--border-2); border-radius: 6px;
+    min-height: 430px; border: 1.5px dashed var(--border-2); border-radius: 6px;
     background: var(--sub); display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 8px; padding: 20px;
     cursor: pointer; text-align: center; transition: .12s;
@@ -163,13 +175,19 @@
   .paste-tip { font-size: 12.5px; color: var(--ink-3); }
   .stage-actions { display: flex; gap: 6px; align-items: center; }
 
-  /* Results pane */
   .result-scroll { max-height: calc(100vh - 205px); overflow-y: auto; }
-  @media (max-width: 920px) { .result-scroll { max-height: none; } }
+  @media (max-width: 940px) { .result-scroll { max-height: none; } }
 
-  .empty-state {
-    padding: 56px 20px; text-align: center; color: var(--ink-3); font-size: 13px;
+  .decision-banner {
+    padding: 9px 12px; border-radius: 6px; margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 13px; font-weight: 600; border: 1px solid var(--border);
   }
+  .decision-banner.block { background: var(--hit-bg); border-color: var(--hit-bd); color: var(--hit); }
+  .decision-banner.review { background: var(--rev-bg); border-color: var(--rev-bd); color: var(--rev); }
+  .decision-banner.allow { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok); }
+
+  .empty-state { padding: 52px 20px; text-align: center; color: var(--ink-3); font-size: 13px; }
 
   .face-card {
     border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-bottom: 10px;
@@ -191,6 +209,7 @@
   .b-hit { color: var(--hit); background: var(--hit-bg); border-color: var(--hit-bd); }
   .b-review { color: var(--rev); background: var(--rev-bg); border-color: var(--rev-bd); }
   .b-clear { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-bd); }
+  .b-info { color: var(--info); background: var(--info-bg); border-color: var(--info-bd); font-size: 10.5px; padding: 1px 5px; }
   .b-cat { color: var(--ink-2); background: #f2f4f7; border-color: var(--border); font-weight: 500; font-size: 11px; padding: 1px 6px; }
 
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -202,7 +221,6 @@
   .bar { width: 52px; height: 5px; background: #e5e7eb; border-radius: 3px; overflow: hidden; flex-shrink: 0; }
   .bar-i { height: 100%; border-radius: 3px; transition: width .12s; }
 
-  /* Enroll queue */
   .queue-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
   .q-item {
     position: relative; width: 92px; border: 1px solid var(--border); border-radius: 6px;
@@ -230,7 +248,6 @@
   .notice.ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok); }
   .notice.err { background: var(--hit-bg); border-color: var(--hit-bd); color: var(--hit); }
 
-  /* Toast */
   .toast {
     position: fixed; bottom: 18px; right: 18px; z-index: 99;
     background: var(--ink); color: #fff; padding: 9px 14px; border-radius: 6px;
@@ -239,7 +256,6 @@
   }
   .toast.show { opacity: 1; transform: translateY(0); }
 
-  /* Perf pills */
   .perf { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .perf b { color: var(--ink); font-weight: 600; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
@@ -266,6 +282,7 @@
     <div class="meta-strip">
       <span class="eng-tag" id="mEngine">…</span>
       <span><b id="mPeople">—</b> 人 / <b id="mTpl">—</b> 模板</span>
+      <span class="ip-pill" id="mIpPill" style="display:none"><b id="mIpCnt">—</b> IP</span>
       <span class="meta-sep meta-hide-sm">|</span>
       <span class="meta-hide-sm" id="mModel">—</span>
       <span class="meta-sep meta-hide-sm">|</span>
@@ -281,14 +298,14 @@
     <div class="toolbar">
       <div class="ctl">
         <label>告警 ≥</label>
-        <input type="range" id="hitRange" min="30" max="99" step="1" value="90" />
-        <span class="mono ctl-val" id="hitVal">90%</span>
+        <input type="range" id="hitRange" min="30" max="99" step="0.5" value="89.5" />
+        <span class="mono ctl-val" id="hitVal">89.5%</span>
         <span class="mono ctl-cos" id="hitCos">cos 0.55</span>
       </div>
       <div class="ctl">
         <label>复核 ≥</label>
-        <input type="range" id="revRange" min="15" max="95" step="1" value="63" />
-        <span class="mono ctl-val" id="revVal">63%</span>
+        <input type="range" id="revRange" min="15" max="95" step="0.5" value="63" />
+        <span class="mono ctl-val" id="revVal">63.0%</span>
         <span class="mono ctl-cos" id="revCos">cos 0.46</span>
       </div>
       <div class="toolbar-right">
@@ -298,9 +315,21 @@
         <button class="btn-ghost" id="clearDetect" style="display:none">清空</button>
       </div>
       <div class="adv-pop" id="advPop">
-        <div class="ctl"><label>Top-K 候选</label><input type="number" id="topK" min="1" max="15" value="5" style="width:64px" /></div>
-        <div class="ctl"><label>Top1-Top2 差值 (gap) ≥</label><input type="number" id="gapMin" min="0" max="0.5" step="0.01" value="0.05" style="width:74px" /></div>
-        <div class="ctl"><label>视频抽帧 (fps)</label><input type="number" id="sampleFps" min="0.2" max="5" step="0.2" value="1.0" style="width:70px" /></div>
+        <div class="ctl"><label>Top-K</label><input type="number" id="topK" min="2" max="15" value="5" style="width:60px" /></div>
+        <div class="ctl"><label>gap ≥</label><input type="number" id="gapMin" min="0" max="0.5" step="0.01" value="0.05" style="width:70px" /></div>
+        <div class="ctl"><label>视频 fps</label><input type="number" id="sampleFps" min="0.2" max="5" step="0.2" value="1.0" style="width:66px" /></div>
+        <div class="ctl"><label><input type="checkbox" id="forceTta" /> 强制翻转复核 (TTA)</label></div>
+        <div class="ctl" id="ipAdvWrap" style="display:none"><label><input type="checkbox" id="enableIp" checked /> 启用 IP 检测</label></div>
+        <div class="ctl" id="ipHitWrap" style="display:none">
+          <label>IP 告警 cos ≥</label>
+          <input type="range" id="ipHitRange" min="0.60" max="0.98" step="0.01" value="0.89" style="width:92px" />
+          <span class="mono ctl-val" id="ipHitVal" style="min-width:34px">0.89</span>
+        </div>
+        <div class="ctl" id="ipRevWrap" style="display:none">
+          <label>IP 复核 cos ≥</label>
+          <input type="range" id="ipRevRange" min="0.50" max="0.95" step="0.01" value="0.84" style="width:92px" />
+          <span class="mono ctl-val" id="ipRevVal" style="min-width:34px">0.84</span>
+        </div>
         <span class="muted">拖动滑块实时重算红/橙/绿状态，无需重新上传。</span>
       </div>
     </div>
@@ -308,7 +337,6 @@
     <input type="file" id="detectFile" accept="image/*,video/*" hidden />
 
     <div class="workbench">
-      <!-- Left: Preview / Paste Stage -->
       <div class="card">
         <div class="card-hd">
           <span class="card-title" id="stageTitle">素材预览</span>
@@ -320,19 +348,18 @@
         <div class="card-bd">
           <div class="drop-stage" id="detectStage">
             <div style="font-size:14.5px;font-weight:600">拖拽图片/视频到这里，或直接按 <span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> 粘贴</div>
-            <div class="paste-tip">粘贴或拖入后立即自动检测 · 支持 JPG / PNG / WebP / MP4 / MOV / WebM</div>
+            <div class="paste-tip">并行检测真人肖像 + 动漫/游戏/吉祥物 IP · 支持 JPG / PNG / WebP / MP4 / MOV / WebM</div>
           </div>
         </div>
       </div>
 
-      <!-- Right: Instant Results -->
       <div class="card">
         <div class="card-hd">
           <span class="card-title" id="resultTitle">检测结果</span>
           <div class="perf" id="perfBar"></div>
         </div>
         <div class="card-bd result-scroll" id="resultBody">
-          <div class="empty-state">左侧放入或粘贴图片后，这里会实时显示每张人脸的命中状态、可信度与 Top-K 候选。</div>
+          <div class="empty-state">左侧放入或粘贴图片后，这里会实时显示综合判定、每张人脸的命中状态（含 TTA 与多模板佐证）及 IP 检索结果。</div>
         </div>
       </div>
     </div>
@@ -342,35 +369,35 @@
   <section id="tab-enroll" class="panel">
     <div class="card" style="max-width:860px;margin:0 auto">
       <div class="card-hd">
-        <span class="card-title">录入人物 / 补充参考照（免重训，即时生效）</span>
-        <span class="muted">在本页按 <span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> 可连续粘贴多张截图</span>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span class="card-title">动态录入（免重训，即时生效）</span>
+          <div class="seg" id="enrollModeSeg">
+            <button class="active" data-mode="face">真人肖像</button>
+            <button data-mode="ip" id="enrollIpTabBtn">动漫 / IP</button>
+          </div>
+        </div>
+        <span class="muted">按 <span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> 连续粘贴多张截图</span>
       </div>
       <div class="card-bd">
         <div style="display:grid;grid-template-columns:1.2fr 1fr 180px;gap:10px">
           <div>
-            <label class="muted" style="display:block;margin-bottom:4px">人物姓名（必填）</label>
-            <input type="text" id="enName" placeholder="例如：鄧紫棋 / 张三" style="width:100%" />
+            <label class="muted" style="display:block;margin-bottom:4px" id="enNameLbl">人物姓名（必填）</label>
+            <input type="text" id="enName" placeholder="例如：邓紫棋 / 张三" style="width:100%" />
           </div>
           <div>
             <label class="muted" style="display:block;margin-bottom:4px">英文名 / 别名（可选）</label>
             <input type="text" id="enNameEn" placeholder="例如：G.E.M." style="width:100%" />
           </div>
           <div>
-            <label class="muted" style="display:block;margin-bottom:4px">人员分类</label>
-            <select id="enCategory" style="width:100%">
-              <option value="copyright_vip">版权肖像</option>
-              <option value="celebrity_cn">华语明星</option>
-              <option value="celebrity">明星 / 公众人物</option>
-              <option value="politician">政治人物</option>
-              <option value="custom">自定义</option>
-            </select>
+            <label class="muted" style="display:block;margin-bottom:4px">分类</label>
+            <select id="enCategory" style="width:100%"></select>
           </div>
         </div>
 
         <div class="enroll-drop" id="enrollDrop">
           <input type="file" id="enrollFiles" accept="image/*,video/*" multiple hidden />
           <div style="font-weight:600;font-size:13.5px">点击选择、拖拽文件，或按 <span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> 连续追加图片</div>
-          <div class="muted" style="margin-top:4px">建议重点人物录入 3~5 张不同角度、光照、妆造的清晰人脸，可大幅提高召回率</div>
+          <div class="muted" style="margin-top:4px" id="enrollHint">建议重点人物录入 3~5 张不同角度、光照、妆造的清晰人脸，可大幅提高召回率</div>
         </div>
 
         <div id="enrollQueue" class="queue-grid"></div>
@@ -392,27 +419,26 @@
   <section id="tab-gallery" class="panel">
     <div class="card">
       <div class="card-hd">
-        <span class="card-title">底库条目管理</span>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span class="card-title">底库条目管理</span>
+          <div class="seg" id="galModeSeg">
+            <button class="active" data-mode="face">真人底库</button>
+            <button data-mode="ip" id="galIpTabBtn">IP 底库</button>
+          </div>
+        </div>
         <span class="muted" id="galCount"></span>
       </div>
       <div class="card-bd" style="border-bottom:1px solid var(--border)">
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-          <input type="text" id="galQuery" placeholder="搜索中文名、英文名、ID 或类别（如 胡歌 / 鄧紫棋 / Trump）" style="flex:1;min-width:240px" />
-          <select id="galSource">
-            <option value="">全部来源</option>
-            <option value="web_enroll">手动录入 (web_enroll)</option>
-            <option value="wikidata_cn">华语公众人物 (wikidata_cn)</option>
-            <option value="wikidata_living">全球在世人物 (wikidata_living)</option>
-            <option value="wikidata_v1">全球高知名度 (wikidata_v1)</option>
-            <option value="lfw">LFW 基准库 (lfw)</option>
-          </select>
+          <input type="text" id="galQuery" placeholder="搜索中文名、英文名、ID 或类别（如 邓紫棋 / 胡歌 / 皮卡丘）" style="flex:1;min-width:240px" />
+          <select id="galSource"></select>
           <button class="btn-ghost" id="galSearchBtn">检索</button>
         </div>
       </div>
       <div style="overflow-x:auto">
         <table>
           <thead>
-            <tr><th>姓名</th><th>英文名 / 别名</th><th>类别</th><th>来源</th><th>ID</th><th style="width:118px;text-align:right">操作</th></tr>
+            <tr><th>名称</th><th>英文名 / 别名</th><th>类别</th><th>来源</th><th>ID</th><th style="width:118px;text-align:right">操作</th></tr>
           </thead>
           <tbody id="galBody"></tbody>
         </table>
@@ -427,11 +453,54 @@
 <script>
 const $ = (s) => document.querySelector(s);
 let CALIB = { s0: 0.43, k: 18.0 };
+let IP_CALIB = { s0: 0.82, k: 30.0 };
+let IP_ENABLED = false;
 let activeTab = 'detect';
+let enrollMode = 'face';
+let galMode = 'face';
 let currentDetectFile = null;
 let lastDetectData = null;
-let enrollQueue = []; // Array<File>
+let enrollQueue = [];
 let enrollCounter = 0;
+
+const FACE_CATS = [
+  ['copyright_vip', '版权肖像'],
+  ['celebrity_cn', '华语明星'],
+  ['celebrity', '明星 / 公众人物'],
+  ['politician_cn', '华语政要'],
+  ['politician', '政治人物'],
+  ['business_public', '商业 / 科技领袖'],
+  ['athlete', '运动员'],
+  ['custom', '自定义'],
+];
+const IP_CATS = [
+  ['ip_anime', '动漫 / 漫画 IP'],
+  ['ip_game', '游戏 IP'],
+  ['ip_comic', '美漫 / 漫画角色'],
+  ['ip_mascot', '吉祥物 / 形象'],
+  ['ip_character', '影视 / 动画角色'],
+  ['ip_logo', '商标 / 徽标'],
+];
+const FACE_SOURCES = [
+  ['', '全部来源'],
+  ['web_enroll', '手动录入 (web_enroll)'],
+  ['multi_tpl_commons', '多模板扩充 (multi_tpl_commons)'],
+  ['wikidata_mega', '全量名人 (wikidata_mega)'],
+  ['wikidata_cn', '华语公众人物 (wikidata_cn)'],
+  ['wikidata_living', '全球在世人物 (wikidata_living)'],
+  ['wikidata_v1', '全球高知名度 (wikidata_v1)'],
+  ['lfw', 'LFW 基准库 (lfw)'],
+];
+const IP_SOURCES = [
+  ['', '全部类别 / 来源'],
+  ['ip_enroll', '手动录入 (ip_enroll)'],
+  ['ip_anime', '动漫 / 漫画 IP'],
+  ['ip_game', '游戏 IP'],
+  ['ip_comic', '美漫 / 漫画角色'],
+  ['ip_mascot', '吉祥物 / 形象'],
+  ['ip_character', '影视 / 动画角色'],
+  ['ip_logo', '商标 / 徽标'],
+];
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -447,15 +516,22 @@ function pctToCos(pct) {
   const p = Math.max(0.01, Math.min(0.999, Number(pct) / 100));
   return CALIB.s0 - Math.log(1 / p - 1) / CALIB.k;
 }
-function cosToPct(cos) {
-  return Math.max(1, Math.min(99.9, 100 / (1 + Math.exp(-CALIB.k * (cos - CALIB.s0)))));
+function cosToPct(cos, c = CALIB) {
+  return Math.max(1, Math.min(99.9, 100 / (1 + Math.exp(-c.k * (cos - c.s0)))));
 }
-function grade(sim, gap, hasMulti) {
+function gradeFace(sim, gap) {
   const hitCos = pctToCos($('#hitRange').value);
   const revCos = pctToCos($('#revRange').value);
   const gapMin = Number($('#gapMin').value || 0);
-  if (sim >= hitCos && (!hasMulti || gap >= gapMin)) return 'hit';
+  if (sim >= hitCos && gap >= gapMin) return 'hit';
   if (sim >= revCos) return 'review';
+  return 'clear';
+}
+function gradeIp(sim) {
+  const hitSim = Number($('#ipHitRange').value || 0.89);
+  const revSim = Number($('#ipRevRange').value || 0.84);
+  if (sim >= hitSim) return 'hit';
+  if (sim >= revSim) return 'review';
   return 'clear';
 }
 function statusBadge(st) {
@@ -469,14 +545,15 @@ function barColor(st) {
 
 function syncSliders() {
   const hp = Number($('#hitRange').value), rp = Number($('#revRange').value);
-  $('#hitVal').textContent = `${hp}%`;
+  $('#hitVal').textContent = `${hp.toFixed(hp % 1 ? 1 : 0)}%`;
   $('#hitCos').textContent = `cos ${pctToCos(hp).toFixed(2)}`;
-  $('#revVal').textContent = `${rp}%`;
+  $('#revVal').textContent = `${rp.toFixed(rp % 1 ? 1 : 0)}%`;
   $('#revCos').textContent = `cos ${pctToCos(rp).toFixed(2)}`;
+  $('#ipHitVal').textContent = Number($('#ipHitRange').value).toFixed(2);
+  $('#ipRevVal').textContent = Number($('#ipRevRange').value).toFixed(2);
   if (lastDetectData) renderDetectResult(lastDetectData);
 }
 
-// Tabs
 function switchTab(name) {
   activeTab = name;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
@@ -485,40 +562,80 @@ function switchTab(name) {
 }
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 
-// Stats
+function setEnrollMode(mode) {
+  enrollMode = mode;
+  document.querySelectorAll('#enrollModeSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  const cats = mode === 'ip' ? IP_CATS : FACE_CATS;
+  $('#enCategory').innerHTML = cats.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  $('#enNameLbl').textContent = mode === 'ip' ? 'IP / 角色名称（必填）' : '人物姓名（必填）';
+  $('#enName').placeholder = mode === 'ip' ? '例如：皮卡丘 / 初音未来 / Labubu' : '例如：邓紫棋 / 张三';
+  $('#enNameEn').placeholder = mode === 'ip' ? '例如：Pikachu / Hatsune Miku' : '例如：G.E.M.';
+  $('#enrollFiles').accept = mode === 'ip' ? 'image/*' : 'image/*,video/*';
+  $('#enrollHint').textContent = mode === 'ip'
+    ? '建议每个核心 IP 录入 3~5 张不同画风/形态（官方立绘、Q 版、周边实物），大幅提升跨形态召回'
+    : '建议重点人物录入 3~5 张不同角度、光照、妆造的清晰人脸，可大幅提高召回率';
+}
+document.querySelectorAll('#enrollModeSeg button').forEach(b => b.onclick = () => setEnrollMode(b.dataset.mode));
+
+function setGalMode(mode) {
+  galMode = mode;
+  document.querySelectorAll('#galModeSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  const srcs = mode === 'ip' ? IP_SOURCES : FACE_SOURCES;
+  $('#galSource').innerHTML = srcs.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  $('#galQuery').placeholder = mode === 'ip'
+    ? '搜索 IP 名称、英文名或 QID（如 皮卡丘 / Mario / Batman）'
+    : '搜索中文名、英文名、ID 或类别（如 邓紫棋 / 胡歌 / Trump）';
+  loadGallery();
+}
+document.querySelectorAll('#galModeSeg button').forEach(b => b.onclick = () => setGalMode(b.dataset.mode));
+
 async function refreshStats() {
   try {
     const s = await (await fetch('/api/stats')).json();
-    $('#mEngine').textContent = s.engine || 'Python';
+    $('#mEngine').textContent = s.engine || 'Rust';
     $('#mPeople').textContent = s.unique_people.toLocaleString();
     $('#mTpl').textContent = s.total_templates.toLocaleString();
     const prov = (s.provider || '').replace('ExecutionProvider', '');
     $('#mModel').textContent = `${s.model_name} · ${s.emb_dim || 512}d · ${prov}`;
     $('#mRss').textContent = s.rss_mb ? `RSS ${s.rss_mb} MB` : '';
-    if (s.calib) { CALIB = s.calib; syncSliders(); }
+    if (s.calib) CALIB = s.calib;
+    IP_ENABLED = !!s.ip_enabled;
+    $('#mIpPill').style.display = IP_ENABLED ? 'inline-block' : 'none';
+    $('#ipAdvWrap').style.display = IP_ENABLED ? 'flex' : 'none';
+    $('#ipHitWrap').style.display = IP_ENABLED ? 'flex' : 'none';
+    $('#ipRevWrap').style.display = IP_ENABLED ? 'flex' : 'none';
+    if (IP_ENABLED) {
+      $('#mIpCnt').textContent = (s.ip_total_templates || 0).toLocaleString();
+      if (s.ip_calib) IP_CALIB = s.ip_calib;
+      if (s.ip_hit_sim) $('#ipHitRange').value = Number(s.ip_hit_sim).toFixed(2);
+      if (s.ip_review_sim) $('#ipRevRange').value = Number(s.ip_review_sim).toFixed(2);
+    }
+    syncSliders();
   } catch {}
 }
 
-// Sliders & advanced
 $('#hitRange').oninput = () => {
   const v = Number($('#hitRange').value);
   if (Number($('#revRange').value) > v) $('#revRange').value = Math.max(15, v - 5);
   syncSliders();
 };
 $('#revRange').oninput = syncSliders;
+$('#ipHitRange').oninput = () => {
+  const v = Number($('#ipHitRange').value);
+  if (Number($('#ipRevRange').value) > v) $('#ipRevRange').value = Math.max(0.50, v - 0.05).toFixed(2);
+  syncSliders();
+};
+$('#ipRevRange').oninput = syncSliders;
 $('#gapMin').oninput = () => { if (lastDetectData) renderDetectResult(lastDetectData); };
 $('#advToggle').onclick = () => $('#advPop').classList.toggle('open');
 
-// Global clipboard paste handler (works anywhere on Detect / Enroll tabs!)
 function extractImageFilesFromDataTransfer(dt) {
   const files = [];
   if (dt && dt.items) {
     for (const item of dt.items) {
       if (item.kind === 'file') {
         const f = item.getAsFile();
-        if (f && (f.type.startsWith('image/') || f.type.startsWith('video/'))) {
-          files.push(f);
-        }
+        if (f && (f.type.startsWith('image/') || f.type.startsWith('video/'))) files.push(f);
       }
     }
   }
@@ -531,7 +648,6 @@ function extractImageFilesFromDataTransfer(dt) {
 }
 
 window.addEventListener('paste', (e) => {
-  // Don't hijack normal text paste unless clipboard actually carries an image
   const files = extractImageFilesFromDataTransfer(e.clipboardData);
   if (!files.length) return;
   e.preventDefault();
@@ -547,7 +663,6 @@ window.addEventListener('paste', (e) => {
   }
 });
 
-// Explicit paste button (uses async Clipboard API where permitted)
 $('#pasteBtn').onclick = async () => {
   try {
     const items = await navigator.clipboard.read();
@@ -566,7 +681,6 @@ $('#pasteBtn').onclick = async () => {
   }
 };
 
-// Detect drop & pick
 const stage = $('#detectStage');
 $('#pickBtn').onclick = () => $('#detectFile').click();
 $('#rerunBtn').onclick = () => { if (currentDetectFile) runDetectWithFile(currentDetectFile); };
@@ -588,14 +702,14 @@ function resetDetectStage() {
   lastDetectData = null;
   stage.classList.remove('has-img');
   stage.innerHTML = `<div style="font-size:14.5px;font-weight:600">拖拽图片/视频到这里，或直接按 <span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> 粘贴</div>
-    <div class="paste-tip">粘贴或拖入后立即自动检测 · 支持 JPG / PNG / WebP / MP4 / MOV / WebM</div>`;
+    <div class="paste-tip">并行检测真人肖像 + 动漫/游戏/吉祥物 IP · 支持 JPG / PNG / WebP / MP4 / MOV / WebM</div>`;
   $('#stageTitle').textContent = '素材预览';
   $('#fileInfo').textContent = '';
   $('#rerunBtn').style.display = 'none';
   $('#clearDetect').style.display = 'none';
   $('#perfBar').innerHTML = '';
   $('#resultTitle').textContent = '检测结果';
-  $('#resultBody').innerHTML = '<div class="empty-state">左侧放入或粘贴图片后，这里会实时显示每张人脸的命中状态、可信度与 Top-K 候选。</div>';
+  $('#resultBody').innerHTML = '<div class="empty-state">左侧放入或粘贴图片后，这里会实时显示综合判定、每张人脸的命中状态（含 TTA 与多模板佐证）及 IP 检索结果。</div>';
 }
 
 async function runDetectWithFile(file) {
@@ -606,7 +720,6 @@ async function runDetectWithFile(file) {
   $('#clearDetect').style.display = 'inline-block';
   $('#rerunBtn').style.display = 'inline-block';
 
-  // Instant local preview before server responds
   if (!isVideo) {
     const objUrl = URL.createObjectURL(file);
     stage.classList.add('has-img');
@@ -615,15 +728,22 @@ async function runDetectWithFile(file) {
     stage.classList.remove('has-img');
     stage.innerHTML = `<div style="font-weight:600"><span class="spinner"></span>正在抽帧检测视频…</div><div class="muted">${esc(file.name)}</div>`;
   }
-  $('#resultBody').innerHTML = `<div class="empty-state"><span class="spinner"></span>正在识别中…</div>`;
+  $('#resultBody').innerHTML = `<div class="empty-state"><span class="spinner"></span>正在检测中…</div>`;
 
   try {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('threshold', pctToCos($('#hitRange').value).toFixed(4));
     fd.append('review_threshold', pctToCos($('#revRange').value).toFixed(4));
+    fd.append('gap_min', $('#gapMin').value);
     fd.append('top_k', $('#topK').value);
     fd.append('sample_fps', $('#sampleFps').value);
+    fd.append('tta', $('#forceTta').checked ? 'true' : 'false');
+    if (IP_ENABLED) {
+      fd.append('enable_ip', $('#enableIp').checked ? 'true' : 'false');
+      fd.append('ip_hit_sim', $('#ipHitRange').value);
+      fd.append('ip_review_sim', $('#ipRevRange').value);
+    }
 
     const r = await fetch('/api/detect', { method: 'POST', body: fd });
     const data = await r.json();
@@ -651,36 +771,90 @@ function renderDetectResult(data) {
   if (l) {
     const fps = data.throughput_fps ? `<span><b>${data.throughput_fps}</b> req/s</span>` : '';
     const al = l.align !== undefined ? `<span>对齐 <b>${l.align}ms</b></span>` : '';
-    $('#perfBar').innerHTML = `<span>检测 <b>${l.detect}ms</b></span>${al}<span>识别 <b>${l.embed}ms</b></span><span>检索 <b>${l.search}ms</b></span><span>总计 <b>${l.total}ms</b></span>${fps}`;
+    const ipMs = (l.ip && l.ip > 0) ? `<span>IP <b>${l.ip}ms</b></span>` : '';
+    $('#perfBar').innerHTML = `<span>检测 <b>${l.detect}ms</b></span>${al}<span>识别 <b>${l.embed}ms</b></span><span>检索 <b>${l.search}ms</b></span>${ipMs}<span>墙钟总计 <b>${l.total}ms</b></span>${fps}`;
   }
 
   if (data.type === 'image') {
-    const hitCnt = data.faces.filter(f => {
+    let faceHit = 0, faceRev = 0;
+    const faceStates = data.faces.map(f => {
       const m0 = f.top_matches[0];
-      return m0 && grade(m0.similarity, f.margin_gap ?? 1, f.top_matches.length > 1) === 'hit';
-    }).length;
-    $('#resultTitle').textContent = `${data.face_count} 张人脸${hitCnt ? `（${hitCnt} 命中）` : ''}`;
-    if (!data.faces.length) {
-      $('#resultBody').innerHTML = '<div class="empty-state">未检测到有效人脸。</div>';
-      return;
-    }
-    $('#resultBody').innerHTML = data.faces.map(f => {
+      const st = m0 ? gradeFace(m0.similarity, f.margin_gap ?? 0) : 'clear';
+      if (st === 'hit') faceHit++; else if (st === 'review') faceRev++;
+      return st;
+    });
+    const ipMatches = data.ip_matches || [];
+    const ipTop = ipMatches[0];
+    const ipSt = ipTop ? gradeIp(ipTop.similarity) : 'clear';
+    const overall = (faceHit > 0 || ipSt === 'hit') ? 'block' : ((faceRev > 0 || ipSt === 'review') ? 'review' : 'allow');
+    const overallLabel = overall === 'block' ? '命中拦截 (BLOCK)' : (overall === 'review' ? '灰区复核 (REVIEW)' : '安全放行 (ALLOW)');
+    const reasons = [];
+    if (faceHit) reasons.push(`人脸命中 ${faceHit}`);
+    else if (faceRev) reasons.push(`人脸复核 ${faceRev}`);
+    if (ipSt === 'hit') reasons.push(`IP 命中`);
+    else if (ipSt === 'review') reasons.push(`IP 复核`);
+
+    $('#resultTitle').textContent = `${data.face_count} 张人脸${ipMatches.length ? ' · 含 IP 检测' : ''}`;
+    let html = `<div class="decision-banner ${overall}"><span>${overallLabel}</span><span class="mono" style="font-size:12px">${reasons.length ? reasons.join(' · ') : '未触发风险阈值'}</span></div>`;
+
+    // IP card first if hit/review, otherwise below faces
+    const ipCardHtml = ipMatches.length ? `
+      <div class="face-card">
+        <div class="face-hd">
+          <div class="face-hd-l">
+            <div>
+              <div style="font-weight:600;font-size:13px">动漫 / 游戏 / 吉祥物 IP 检索 <span class="badge b-info">SigLIP 2</span></div>
+              <div class="muted mono" style="font-size:11px">全图语义匹配 · 阈值 ≥${Number($('#ipHitRange').value).toFixed(2)} / 复核 ≥${Number($('#ipRevRange').value).toFixed(2)}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${statusBadge(ipSt)}
+            <button class="btn-xs" onclick="enrollCurrentAsIp('${esc(ipTop ? ipTop.display_name : '')}')">录入为 IP</button>
+          </div>
+        </div>
+        <table>
+          <thead><tr><th>候选 IP</th><th>类别</th><th style="width:170px">可信度</th></tr></thead>
+          <tbody>
+            ${ipMatches.map(m => {
+              const pct = cosToPct(m.similarity, IP_CALIB);
+              const mst = gradeIp(m.similarity);
+              const sub = (m.name_en && m.name_en !== m.display_name) ? ` <span class="muted">${esc(m.name_en)}</span>` : '';
+              return `
+                <tr>
+                  <td><b>${esc(m.display_name)}</b>${sub}</td>
+                  <td><span class="badge b-cat">${esc(m.category_label)}</span></td>
+                  <td>
+                    <div class="score-wrap">
+                      <div class="bar"><div class="bar-i" style="width:${pct.toFixed(1)}%;background:${barColor(mst)}"></div></div>
+                      <span class="mono" style="font-weight:650;min-width:44px;color:${mst==='hit'?'var(--hit)':(mst==='review'?'var(--rev)':'var(--ink)')}">${pct.toFixed(1)}%</span>
+                      <span class="muted mono" style="font-size:10.5px">${m.similarity.toFixed(2)}</span>
+                    </div>
+                  </td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>` : '';
+
+    const facesHtml = data.faces.map((f, fi) => {
       const m0 = f.top_matches[0];
       const gap = f.margin_gap ?? 0;
-      const fst = m0 ? grade(m0.similarity, gap, f.top_matches.length > 1) : 'clear';
+      const fst = faceStates[fi];
+      const ttaBadge = f.tta_used ? ' <span class="badge b-info" title="已自动/强制使用水平翻转融合">TTA</span>' : '';
+      const supBadge = (f.support_count && f.support_count >= 2) ? ` <span class="badge b-cat" title="Top-10 中同身份命中的模板数">×${f.support_count} 模板</span>` : '';
       return `
         <div class="face-card">
           <div class="face-hd">
             <div class="face-hd-l">
               <img class="thumb" src="${f.face_thumb}" />
               <div>
-                <div style="font-weight:600;font-size:13px">人脸 #${f.face_id}</div>
+                <div style="font-weight:600;font-size:13px">人脸 #${f.face_id}${ttaBadge}${supBadge}</div>
                 <div class="muted mono" style="font-size:11px">det ${Number(f.det_score).toFixed(3)} · blur ${Number(f.blur).toFixed(0)} · gap ${Number(gap).toFixed(3)}</div>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px">
               ${statusBadge(fst)}
-              <button class="btn-xs" title="直接把这张裁切人脸带去底库录入" onclick="enrollFromThumb('${f.face_thumb}', '${esc(m0 ? m0.display_name : '')}')">录入此脸</button>
+              <button class="btn-xs" title="把裁切人脸带去底库录入" onclick="enrollFromThumb('${f.face_thumb}', '${esc(m0 ? m0.display_name : '')}')">录入此脸</button>
             </div>
           </div>
           <table>
@@ -688,7 +862,7 @@ function renderDetectResult(data) {
             <tbody>
               ${f.top_matches.map((m, idx) => {
                 const pct = m.confidence !== undefined ? m.confidence : cosToPct(m.similarity);
-                const mst = grade(m.similarity, idx === 0 ? gap : 0, true);
+                const mst = gradeFace(m.similarity, idx === 0 ? gap : 1);
                 const sub = (m.name_en && m.name_en !== m.display_name) ? ` <span class="muted">${esc(m.name_en)}</span>` : '';
                 return `
                   <tr>
@@ -707,8 +881,15 @@ function renderDetectResult(data) {
           </table>
         </div>`;
     }).join('');
+
+    if (ipSt === 'hit' || ipSt === 'review') {
+      html += ipCardHtml + facesHtml;
+    } else {
+      html += (data.faces.length ? facesHtml : '<div class="notice" style="margin-top:0;margin-bottom:10px">未检测到有效真人人脸。</div>') + ipCardHtml;
+    }
+    $('#resultBody').innerHTML = html;
   } else {
-    const items = (data.summary || []).map(s => ({ ...s, _st: grade(s.max_similarity, 0.1, false) }));
+    const items = (data.summary || []).map(s => ({ ...s, _st: gradeFace(s.max_similarity, 0.1) }));
     const active = items.filter(s => s._st !== 'clear');
     $('#resultTitle').textContent = `视频结果（${active.length} 位待关注）`;
     if (!active.length) {
@@ -735,18 +916,26 @@ function renderDetectResult(data) {
   }
 }
 
-// One-click shortcut: send detected face crop straight to Enroll queue
 window.enrollFromThumb = async (dataUrl, suggestedName) => {
   const blob = await (await fetch(dataUrl)).blob();
   const file = new File([blob], `crop_${Date.now()}.jpg`, { type: 'image/jpeg' });
+  setEnrollMode('face');
   switchTab('enroll');
   if (suggestedName && !$('#enName').value) $('#enName').value = suggestedName;
   addEnrollFiles([file]);
   $('#enName').focus();
   toast('已带入此人脸，确认姓名后点击入库');
 };
+window.enrollCurrentAsIp = (suggestedName) => {
+  if (!currentDetectFile) { toast('请先检测一张图片'); return; }
+  setEnrollMode('ip');
+  switchTab('enroll');
+  if (suggestedName && !$('#enName').value) $('#enName').value = suggestedName;
+  addEnrollFiles([currentDetectFile]);
+  $('#enName').focus();
+  toast('已带入整图到 IP 录入队列');
+};
 
-// Enroll queue
 const eDrop = $('#enrollDrop');
 eDrop.onclick = () => $('#enrollFiles').click();
 ['dragenter', 'dragover'].forEach(ev => eDrop.addEventListener(ev, e => { e.preventDefault(); eDrop.classList.add('drag'); }));
@@ -767,10 +956,7 @@ function addEnrollFiles(files) {
   }
   renderEnrollQueue();
 }
-window.rmEnrollItem = (id) => {
-  enrollQueue = enrollQueue.filter(x => x.id !== id);
-  renderEnrollQueue();
-};
+window.rmEnrollItem = (id) => { enrollQueue = enrollQueue.filter(x => x.id !== id); renderEnrollQueue(); };
 function renderEnrollQueue() {
   $('#enrollQueueInfo').textContent = `待录入 ${enrollQueue.length} 个文件`;
   $('#clearEnrollQueue').style.display = enrollQueue.length ? 'inline-block' : 'none';
@@ -784,7 +970,7 @@ function renderEnrollQueue() {
 
 $('#runEnroll').onclick = async () => {
   const name = $('#enName').value.trim();
-  if (!name) { toast('请先填写人物姓名'); $('#enName').focus(); return; }
+  if (!name) { toast(enrollMode === 'ip' ? '请先填写 IP 名称' : '请先填写人物姓名'); $('#enName').focus(); return; }
   if (!enrollQueue.length) { toast('请先添加或粘贴参考图'); return; }
   const btn = $('#runEnroll'); btn.disabled = true; btn.textContent = '入库中…';
   $('#enrollNotice').innerHTML = ''; $('#enrollThumbs').innerHTML = '';
@@ -794,15 +980,18 @@ $('#runEnroll').onclick = async () => {
     fd.append('name_en', $('#enNameEn').value.trim());
     fd.append('category', $('#enCategory').value);
     enrollQueue.forEach(x => fd.append('files', x.file));
-    const r = await fetch('/api/enroll', { method: 'POST', body: fd });
+    const url = enrollMode === 'ip' ? '/api/ip/enroll' : '/api/enroll';
+    const r = await fetch(url, { method: 'POST', body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || '入库失败');
     if (!data.ok) {
-      $('#enrollNotice').innerHTML = `<div class="notice err">${esc(data.message)}</div>`;
+      $('#enrollNotice').innerHTML = `<div class="notice err">${esc(data.message || '没有合格图片')}</div>`;
     } else {
-      const skip = data.skipped.length ? `（跳过 ${data.skipped.length} 项：${data.skipped.map(x => esc(x.reason)).join('、')}）` : '';
-      $('#enrollNotice').innerHTML = `<div class="notice ok">已为 <b>${esc(data.name)}</b>（<span class="mono">${esc(data.qid)}</span>）新增 <b>${data.added}</b> 条模板，即时生效。${skip}</div>`;
-      $('#enrollThumbs').innerHTML = data.thumbs.map(t => `<div class="q-item"><img src="${t.thumb}" /><div class="q-name">blur ${t.blur}</div></div>`).join('');
+      const skip = (data.skipped || []).length ? `（跳过 ${data.skipped.length} 项：${data.skipped.map(x => esc(x.reason)).join('、')}）` : '';
+      $('#enrollNotice').innerHTML = `<div class="notice ok">已为 <b>${esc(data.name)}</b>（<span class="mono">${esc(data.qid)}</span>）新增 <b>${data.added}</b> 条${enrollMode === 'ip' ? ' IP ' : '人脸'}模板，即时生效。${skip}</div>`;
+      if (data.thumbs && data.thumbs.length) {
+        $('#enrollThumbs').innerHTML = data.thumbs.map(t => `<div class="q-item"><img src="${t.thumb}" /><div class="q-name">blur ${t.blur}</div></div>`).join('');
+      }
       enrollQueue = []; renderEnrollQueue();
       refreshStats();
     }
@@ -814,11 +1003,16 @@ $('#runEnroll').onclick = async () => {
 };
 $('#enName').onkeydown = e => { if (e.key === 'Enter' && enrollQueue.length) $('#runEnroll').click(); };
 
-// Gallery
 async function loadGallery() {
   const q = encodeURIComponent($('#galQuery').value.trim());
   const src = encodeURIComponent($('#galSource').value);
-  const d = await (await fetch(`/api/gallery?q=${q}&source=${src}&limit=80`)).json();
+  const ep = galMode === 'ip' ? '/api/ip/gallery' : '/api/gallery';
+  const d = await (await fetch(`${ep}?q=${q}&source=${src}&limit=80`)).json();
+  if (galMode === 'ip' && d.enabled === false) {
+    $('#galCount').textContent = 'IP 引擎未启用';
+    $('#galBody').innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--ink-3);padding:32px">请配置环境变量 IP_ONNX 启用 SigLIP 2 IP 检测引擎。</td></tr>';
+    return;
+  }
   $('#galCount').textContent = `匹配 ${d.total_matched.toLocaleString()} 条（显示前 ${d.items.length} 条）`;
   $('#galBody').innerHTML = d.items.map(it => `
     <tr>
@@ -828,12 +1022,13 @@ async function loadGallery() {
       <td class="muted">${esc(it.source)}</td>
       <td class="mono muted">${esc(it.qid)}</td>
       <td style="text-align:right">
-        <button class="btn-xs" onclick="quickAddFor('${esc(it.name_zh || it.name_en)}','${esc(it.name_en)}')">补图</button>
+        <button class="btn-xs" onclick="quickAddFor('${esc(it.name_zh || it.name_en)}','${esc(it.name_en)}','${galMode}')">补图</button>
         <button class="btn-xs danger" onclick="delEntry(${it.index})">删除</button>
       </td>
     </tr>`).join('');
 }
-window.quickAddFor = (nm, en) => {
+window.quickAddFor = (nm, en, mode) => {
+  setEnrollMode(mode || 'face');
   switchTab('enroll');
   $('#enName').value = nm;
   $('#enNameEn').value = en && en !== nm ? en : '';
@@ -841,13 +1036,16 @@ window.quickAddFor = (nm, en) => {
 };
 window.delEntry = async (idx) => {
   if (!confirm('确认删除这条模板？')) return;
-  const r = await fetch(`/api/gallery/${idx}`, { method: 'DELETE' });
+  const ep = galMode === 'ip' ? `/api/ip/gallery/${idx}` : `/api/gallery/${idx}`;
+  const r = await fetch(ep, { method: 'DELETE' });
   if (r.ok) { loadGallery(); refreshStats(); toast('已删除'); }
 };
 $('#galSearchBtn').onclick = loadGallery;
 $('#galQuery').onkeydown = e => { if (e.key === 'Enter') loadGallery(); };
 $('#galSource').onchange = loadGallery;
 
+setEnrollMode('face');
+setGalMode('face');
 syncSliders();
 refreshStats();
 </script>
