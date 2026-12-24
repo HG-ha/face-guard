@@ -58,6 +58,9 @@ struct Cli {
     #[arg(long, global = true, env = "INDEX_HTML", default_value = "./static/index.html")]
     index_html: PathBuf,
 
+    #[arg(long, global = true, env = "ENABLE_AUTO_TTA", default_value_t = true)]
+    enable_auto_tta: bool,
+
     #[arg(long, global = true, env = "IP_ONNX", default_value = "")]
     ip_onnx: String,
 
@@ -293,6 +296,7 @@ struct AppState {
     is_sface: bool,
     emb_dim: usize,
     workers: usize,
+    enable_auto_tta: bool,
     ip: Option<IpEngine>,
 }
 
@@ -606,12 +610,10 @@ fn recognize_rgb(
 
         let te = Instant::now();
         let emb = embed_aligned(state, &aligned, false)?;
-        embed_ms += te.elapsed().as_secs_f64() * 1000.0;
-
-        let ts = Instant::now();
-        let (top_matches, gap) = {
+        let mut tta_used = false;
+        let search_fn = |q: &[f32]| -> (Vec<(usize, f32)>, f32) {
             let g = state.gallery.read().unwrap();
-            let raw_hits = g.search(&emb, top_k.max(10));
+            let raw_hits = g.search(q, top_k.max(10));
             let top1_sim = raw_hits.first().map(|x| x.1).unwrap_or(0.0);
             let top1_qid = raw_hits.first().map(|x| g.meta[x.0].qid.as_str()).unwrap_or("");
             // Compute margin against the highest-scoring DIFFERENT identity (qid),
@@ -622,11 +624,32 @@ fn recognize_rgb(
                 .find(|(ci, _)| g.meta[*ci].qid != top1_qid)
                 .map(|(_, s)| *s)
                 .unwrap_or(0.0);
-            let computed_gap = if raw_hits.len() <= 1 || next_diff_sim == 0.0 && raw_hits.iter().all(|(ci, _)| g.meta[*ci].qid == top1_qid) {
+            let computed_gap = if raw_hits.len() <= 1 || (next_diff_sim == 0.0 && raw_hits.iter().all(|(ci, _)| g.meta[*ci].qid == top1_qid)) {
                 1.0f32
             } else {
                 round_f(top1_sim - next_diff_sim, 10000.0) as f32
             };
+            (raw_hits, computed_gap)
+        };
+        let mut first_pass = search_fn(&emb);
+        let first_top1 = first_pass.0.first().map(|x| x.1).unwrap_or(0.0);
+        // Adaptive Flip-TTA: if a face lands in the borderline/angled zone below hit threshold,
+        // automatically fuse the horizontally flipped embedding to rescue side-profile/occluded shots.
+        if state.enable_auto_tta && first_top1 >= (review_threshold - 0.12) && first_top1 < threshold {
+            tta_used = true;
+            if let Ok(emb_tta) = embed_aligned(state, &aligned, true) {
+                let tta_pass = search_fn(&emb_tta);
+                if tta_pass.0.first().map(|x| x.1).unwrap_or(0.0) >= first_top1 {
+                    first_pass = tta_pass;
+                }
+            }
+        }
+        embed_ms += te.elapsed().as_secs_f64() * 1000.0;
+
+        let ts = Instant::now();
+        let (top_matches, gap) = {
+            let (raw_hits, computed_gap) = first_pass;
+            let g = state.gallery.read().unwrap();
             let matches: Vec<serde_json::Value> = raw_hits
                 .into_iter()
                 .take(top_k)
@@ -704,6 +727,7 @@ fn recognize_rgb(
             "det_score": round_f(f.score, 1000.0),
             "blur": (bs * 10.0).round() / 10.0,
             "margin_gap": round_f(gap, 10000.0),
+            "tta_used": tta_used,
             "status": status,
             "hit": status == "hit",
             "best": best,
@@ -1487,6 +1511,7 @@ fn init_state(cli: &Cli, workers_override: Option<usize>) -> Result<Arc<AppState
         is_sface,
         emb_dim: 0,
         workers,
+        enable_auto_tta: cli.enable_auto_tta,
         ip: None,
     };
 

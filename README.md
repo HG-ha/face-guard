@@ -326,6 +326,7 @@ face-guard-rs bench --input photo.jpg --workers 2 -c 8 -n 120
 | `GALLERY_BIN` | `./data/watchlist_embeddings_fp16.bin` | FP16 向量矩阵文件 |
 | `GALLERY_META` | `./data/watchlist_meta.json` | 底库元数据 JSON |
 | `INDEX_HTML` | `./static/index.html` | 前端控制台页面路径 |
+| `ENABLE_AUTO_TTA` | `true` | 自适应水平翻转融合（仅对灰区/侧脸触发，安全图零额外开销） |
 | `IP_ONNX` | 空（默认关闭） | `SigLIP 2` ONNX 视觉模型路径（配置后自动启用 IP 检测路） |
 | `IP_GALLERY_BIN` | `./data/ip_embeddings_fp16.bin` | IP FP16 向量矩阵文件 |
 | `IP_GALLERY_META` | `./data/ip_meta.json` | IP 元数据 JSON |
