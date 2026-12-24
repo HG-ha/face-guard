@@ -82,7 +82,7 @@ enum Commands {
     Check {
         #[arg(long, short)]
         input: PathBuf,
-        #[arg(long, default_value_t = 90.0)]
+        #[arg(long, default_value_t = 89.5)]
         hit_pct: f32,
         #[arg(long, default_value_t = 63.0)]
         review_pct: f32,
@@ -609,10 +609,27 @@ fn recognize_rgb(
         embed_ms += te.elapsed().as_secs_f64() * 1000.0;
 
         let ts = Instant::now();
-        let top_matches: Vec<serde_json::Value> = {
+        let (top_matches, gap) = {
             let g = state.gallery.read().unwrap();
-            g.search(&emb, top_k)
+            let raw_hits = g.search(&emb, top_k.max(10));
+            let top1_sim = raw_hits.first().map(|x| x.1).unwrap_or(0.0);
+            let top1_qid = raw_hits.first().map(|x| g.meta[x.0].qid.as_str()).unwrap_or("");
+            // Compute margin against the highest-scoring DIFFERENT identity (qid),
+            // so multiple templates of the same person don't suppress margin_gap!
+            let next_diff_sim = raw_hits
+                .iter()
+                .skip(1)
+                .find(|(ci, _)| g.meta[*ci].qid != top1_qid)
+                .map(|(_, s)| *s)
+                .unwrap_or(0.0);
+            let computed_gap = if raw_hits.len() <= 1 || next_diff_sim == 0.0 && raw_hits.iter().all(|(ci, _)| g.meta[*ci].qid == top1_qid) {
+                1.0f32
+            } else {
+                round_f(top1_sim - next_diff_sim, 10000.0) as f32
+            };
+            let matches: Vec<serde_json::Value> = raw_hits
                 .into_iter()
+                .take(top_k)
                 .map(|(ci, sim)| {
                     let m = &g.meta[ci];
                     let zh = m.name_zh.trim();
@@ -646,13 +663,12 @@ fn recognize_rgb(
                         })
                     }
                 })
-                .collect()
+                .collect();
+            (matches, computed_gap)
         };
         search_ms += ts.elapsed().as_secs_f64() * 1000.0;
 
         let top1_sim = top_matches.first().and_then(|b| b.get("similarity").and_then(|v| v.as_f64())).unwrap_or(0.0) as f32;
-        let top2_sim = top_matches.get(1).and_then(|b| b.get("similarity").and_then(|v| v.as_f64())).unwrap_or(0.0) as f32;
-        let gap = round_f(top1_sim - top2_sim, 10000.0) as f32;
         let best = top_matches.first().cloned();
         let status = if top_matches.is_empty() {
             "clear"
@@ -938,7 +954,7 @@ struct V1CheckJson {
     #[serde(default)]
     mask_identity: bool,
 }
-fn def_hit_pct() -> f32 { 90.0 }
+fn def_hit_pct() -> f32 { 89.5 }
 fn def_rev_pct() -> f32 { 63.0 }
 fn def_gap() -> f32 { 0.05 }
 fn def_topk() -> usize { 5 }
